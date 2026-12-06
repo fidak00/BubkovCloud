@@ -19,12 +19,13 @@ except ImportError:
     pass
 
 from fastapi import FastAPI, File, HTTPException, UploadFile
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 from pypdf import PdfReader
 
-from app.ai import MAX_CHARS, generate, is_demo_mode
+from app import config, ollama
+from app.ai import MAX_CHARS, active_provider, generate
 from app.config import load_into_env, masked_key, save_api_key
 
 load_into_env()
@@ -48,25 +49,60 @@ def index() -> FileResponse:
 
 @app.get("/api/health")
 def health() -> dict:
-    return {"ok": True, "demo_mode": is_demo_mode()}
+    provider, model = active_provider()
+    return {"ok": True, "demo_mode": provider == "demo", "provider": provider, "model": model}
 
 
 class SettingsRequest(BaseModel):
-    api_key: str = Field(default="", max_length=300)
+    # None = nemeniť
+    api_key: str | None = Field(default=None, max_length=300)
+    provider: str | None = Field(default=None, pattern="^(auto|ollama|claude|demo)$")
+    ollama_model: str | None = Field(default=None, max_length=100)
 
 
 @app.get("/api/settings")
 def get_settings() -> dict:
-    return {"has_key": not is_demo_mode(), "key": masked_key()}
+    provider, model = active_provider()
+    return {
+        "provider": config.get("provider"),
+        "active_provider": provider,
+        "active_model": model,
+        "has_key": config.has_api_key(),
+        "key": masked_key(),
+        "ollama": {
+            **ollama.status(),
+            "model": config.get("ollama_model"),
+            "recommended": ollama.RECOMMENDED,
+            "url": ollama.OLLAMA_URL,
+        },
+    }
 
 
 @app.post("/api/settings")
 def set_settings(req: SettingsRequest) -> dict:
-    key = req.api_key.strip()
-    if key and not key.startswith("sk-"):
-        raise HTTPException(400, "Toto nevyzerá ako Anthropic API kľúč (začína na sk-).")
-    save_api_key(key)
+    if req.api_key is not None:
+        key = req.api_key.strip()
+        if key and not key.startswith("sk-"):
+            raise HTTPException(400, "Toto nevyzerá ako Anthropic API kľúč (začína na sk-).")
+        save_api_key(key)
+    if req.provider is not None:
+        config.set_value("provider", req.provider)
+    if req.ollama_model is not None:
+        name = req.ollama_model.strip()
+        if not ollama.MODEL_NAME_RE.match(name):
+            raise HTTPException(400, "Neplatný názov modelu.")
+        config.set_value("ollama_model", name)
     return get_settings()
+
+
+class PullRequest(BaseModel):
+    model: str = Field(max_length=100)
+
+
+@app.post("/api/ollama/pull")
+def ollama_pull(req: PullRequest) -> StreamingResponse:
+    """Stiahne lokálny model; priebeh posiela priebežne (NDJSON)."""
+    return StreamingResponse(ollama.pull(req.model.strip()), media_type="application/x-ndjson")
 
 
 @app.post("/api/extract")

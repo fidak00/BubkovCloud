@@ -1,12 +1,40 @@
 # 📚 BubkovCloud – AI študijný parťák
 
-Nahraj prednášku (PDF alebo text) a AI ti z nej za pár sekúnd pripraví:
+Nahraj prednášku (PDF alebo text) a AI ti z nej pripraví:
 
 - **📝 Zhrnutie** – štruktúrované body + kľúčové pojmy
 - **🃏 Kartičky** – otočné kartičky otázka/odpoveď na aktívne učenie
 - **✅ Test** – otázky s možnosťami, vyhodnotením a vysvetlením
 
-Postavené na **Python + FastAPI** a **Claude API** (Anthropic). Frontend je čistý HTML/CSS/JS bez frameworku.
+**AI beží priamo v tvojom počítači** – zadarmo, offline a bez API kľúča
+(lokálny model cez [Ollama](https://ollama.com)). Voliteľne môžeš použiť
+Claude API pre najvyššiu kvalitu.
+
+Postavené na **Python + FastAPI**, lokálnom LLM (**Ollama**, Qwen 3.5 / Gemma 4)
+a **Claude API**. Frontend je čistý HTML/CSS/JS bez frameworku, desktop
+okno cez **pywebview**, balenie cez **PyInstaller**.
+
+## 🤖 Režimy AI
+
+| Režim | Cena | Internet | Kvalita | Čo treba |
+|---|---|---|---|---|
+| 🖥️ **Lokálna AI** (predvolená) | zadarmo | nie | dobrá | [Ollama](https://ollama.com/download) + model (stiahneš v appke jedným klikom) |
+| ☁️ **Claude API** | platené | áno | najlepšia | API kľúč z console.anthropic.com |
+| Demo | zadarmo | nie | len doplňovačky | nič |
+
+Režim *Automaticky* použije lokálnu AI, ak je pripravená, inak Claude, inak demo.
+
+**Odporúčané lokálne modely:**
+
+| Model | Veľkosť | RAM | Poznámka |
+|---|---|---|---|
+| `qwen3.5:4b` | 3,4 GB | 8 GB | odporúčaný – kvalita aj rýchlosť |
+| `qwen3.5:2b` | 2,7 GB | 4–8 GB | pre slabšie notebooky |
+| `qwen3.5:9b` | 6,6 GB | 16 GB | lepšia slovenčina |
+| `gemma4:12b` | 7,7 GB | 16 GB | veľmi dobrá v európskych jazykoch |
+
+Lokálny model dostane vynútenú **JSON schému** (structured outputs), takže
+výstup je vždy platný a appka ho vie zobraziť.
 
 ## 💻 Desktop appka (Windows / macOS)
 
@@ -16,8 +44,9 @@ Hotovú appku stiahneš v sekcii **Releases** tohto repozitára:
   (pri hláške „Windows chránil váš počítač“ klikni *Ďalšie informácie → Spustiť aj tak*)
 - **macOS:** `StudijnyPartak-macOS.zip` → rozbaľ → pravý klik na appku → *Otvoriť*
 
-Pri prvom spustení zadaj v ⚙️ svoj Anthropic API kľúč – uloží sa iba v počítači
-(`~/.studijny-partak/config.json`).
+Pri prvom spustení sa otvorí ⚙️ Nastavenia: nainštaluj Ollamu, klikni
+*Skontrolovať znova* a *Stiahnuť model*. Hotovo – odteraz funguje aj offline.
+Nastavenia sa ukladajú iba v počítači (`~/.studijny-partak/config.json`).
 
 **Ako to funguje:** `desktop.py` spustí FastAPI server na pozadí (iba na `127.0.0.1`)
 a zobrazí ho v natívnom okne cez [pywebview](https://pywebview.flowrl.com/).
@@ -59,7 +88,8 @@ pytest
 ```
 app/
   main.py        # FastAPI – endpointy /api/extract, /api/generate
-  ai.py          # prompty, volanie Claude API, validácia JSON, demo režim
+  ai.py          # prompty, JSON schémy, výber AI (lokálna / Claude / demo)
+  ollama.py      # lokálna AI – stav, zoznam a sťahovanie modelov, chat
   config.py      # uloženie API kľúča
   static/        # frontend (index.html, style.css, app.js)
 desktop.py       # desktop spúšťač (pywebview)
@@ -75,6 +105,8 @@ tests/           # pytest testy
 | GET    | `/api/health`   | stav + či beží demo režim                          |
 | POST   | `/api/extract`  | nahraj `.pdf` / `.txt` / `.md` → vráti text        |
 | POST   | `/api/generate` | `{text, mode: summary\|flashcards\|quiz, count}`   |
+| GET/POST | `/api/settings` | režim AI, model, API kľúč                     |
+| POST   | `/api/ollama/pull` | stiahne lokálny model, priebeh ako NDJSON stream |
 
 ## Plán (roadmap)
 
@@ -85,4 +117,5 @@ tests/           # pytest testy
 - [ ] OCR pre naskenované skriptá
 - [ ] Prihlasovanie a zdieľanie balíčkov kartičiek so spolužiakmi
 - [x] Desktop appka (.exe / .app) + GitHub Actions CI
+- [x] Lokálna AI cez Ollamu – zadarmo a offline
 - [ ] Podpísanie appky (bez varovania Windows/macOS)

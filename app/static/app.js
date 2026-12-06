@@ -9,14 +9,79 @@ const esc = (s) =>
     ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c])
   );
 
-// ---------- nastavenia (API kľúč)
+// ---------- nastavenia AI
 const dlg = $("#settings");
+let settings = null;
+
+const PROVIDER_LABEL = { ollama: "🖥️ Lokálna AI", claude: "☁️ Claude", demo: "Demo režim – bez AI" };
+
+function fmtGB(bytes) {
+  return (bytes / 1e9).toLocaleString("sk", { maximumFractionDigits: 1 }) + " GB";
+}
 
 function applySettings(s) {
-  $("#demo-badge").classList.toggle("hidden", s.has_key);
+  settings = s;
+  // odznak v hlavičke
+  const badge = $("#ai-badge");
+  const p = s.active_provider;
+  badge.className = "badge " + (p === "ollama" ? "local" : p === "claude" ? "cloud" : "");
+  badge.textContent = PROVIDER_LABEL[p] + (s.active_model ? ` · ${s.active_model}` : "") +
+    (p === "demo" ? " · nastav AI v ⚙️" : "");
+
+  // voľba poskytovateľa
+  document.querySelectorAll("[name=provider]").forEach((r) => (r.checked = r.value === s.provider));
+
+  // Ollama
+  const o = s.ollama;
+  $("#ollama-off").hidden = o.running;
+  $("#ollama-on").hidden = !o.running;
+  if (o.running) {
+    const installed = new Set(o.models.map((m) => m.name));
+    const sel = $("#model-select");
+    const opts = [];
+    for (const m of o.models) opts.push(`<option value="${esc(m.name)}">✔ ${esc(m.name)} (${fmtGB(m.size)})</option>`);
+    for (const r of o.recommended)
+      if (!installed.has(r.name))
+        opts.push(`<option value="${esc(r.name)}">⬇️ ${esc(r.name)} – ${esc(r.size)}, RAM ${esc(r.ram)}</option>`);
+    if (!installed.has(o.model) && !o.recommended.some((r) => r.name === o.model))
+      opts.push(`<option value="${esc(o.model)}">⬇️ ${esc(o.model)}</option>`);
+    sel.innerHTML = opts.join("");
+    sel.value = o.model;
+    updateModelNote();
+  }
+
+  // Claude
   $("#key-status").textContent = s.has_key
-    ? `✔ Kľúč je nastavený (${s.key}). AI je zapnutá.`
-    : "Kľúč nie je nastavený – appka beží v demo režime.";
+    ? `✔ Kľúč je nastavený (${s.key}).`
+    : "Kľúč nie je nastavený.";
+}
+
+function updateModelNote() {
+  const o = settings.ollama;
+  const name = $("#model-select").value;
+  const installed = o.models.some((m) => m.name === name || m.name === name + ":latest");
+  const rec = o.recommended.find((r) => r.name === name);
+  $("#model-note").textContent = (rec ? rec.note + ". " : "") +
+    (installed ? "Model je stiahnutý a pripravený." : "Model treba najprv stiahnuť (len raz).");
+  $("#pull-btn").hidden = installed;
+  $("#pull-btn").textContent = `⬇️ Stiahnuť ${name}` + (rec ? ` (${rec.size})` : "");
+}
+
+async function postSettings(body) {
+  $("#settings-error").hidden = true;
+  const res = await fetch("/api/settings", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
+  const data = await res.json();
+  if (!res.ok) {
+    $("#settings-error").textContent = data.detail || "Nepodarilo sa uložiť.";
+    $("#settings-error").hidden = false;
+    return null;
+  }
+  applySettings(data);
+  return data;
 }
 
 async function loadSettings() {
@@ -25,36 +90,71 @@ async function loadSettings() {
   return s;
 }
 
-async function saveKey(key) {
-  $("#settings-error").hidden = true;
-  const res = await fetch("/api/settings", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ api_key: key }),
-  });
-  const data = await res.json();
-  if (!res.ok) {
-    $("#settings-error").textContent = data.detail || "Nepodarilo sa uložiť.";
-    $("#settings-error").hidden = false;
-    return false;
+async function pullModel() {
+  const name = $("#model-select").value;
+  const btn = $("#pull-btn");
+  btn.disabled = true;
+  $("#pull-progress").hidden = false;
+  $("#pull-bar").value = 0;
+  $("#pull-text").textContent = "Pripájam sa…";
+  try {
+    const res = await fetch("/api/ollama/pull", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ model: name }),
+    });
+    const reader = res.body.getReader();
+    const dec = new TextDecoder();
+    let buf = "", ok = false;
+    for (;;) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buf += dec.decode(value, { stream: true });
+      const lines = buf.split("\n");
+      buf = lines.pop();
+      for (const line of lines) {
+        if (!line.trim()) continue;
+        const ev = JSON.parse(line);
+        if (ev.error) throw new Error(ev.error);
+        if (ev.total && ev.completed) {
+          const pct = Math.round((ev.completed / ev.total) * 100);
+          $("#pull-bar").value = pct;
+          $("#pull-text").textContent = `Sťahujem… ${pct} % (${fmtGB(ev.completed)} / ${fmtGB(ev.total)})`;
+        } else if (ev.status) {
+          $("#pull-text").textContent = ev.status === "success" ? "✔ Hotovo" : ev.status;
+          if (ev.status === "success") ok = true;
+        }
+      }
+    }
+    if (!ok) throw new Error("Sťahovanie sa prerušilo.");
+    await postSettings({ ollama_model: name });
+    setTimeout(() => ($("#pull-progress").hidden = true), 1500);
+  } catch (err) {
+    $("#pull-text").textContent = "✖ " + err.message;
+  } finally {
+    btn.disabled = false;
   }
-  applySettings(data);
-  $("#api-key").value = "";
-  return true;
 }
 
 $("#open-settings").onclick = () => { loadSettings(); dlg.showModal(); };
-$("#close-settings").onclick = () => dlg.close();
-$("#remove-key").onclick = () => saveKey("");
-$("#settings-form").addEventListener("submit", async (e) => {
-  e.preventDefault();
-  if (await saveKey($("#api-key").value)) dlg.close();
-});
+$("#recheck").onclick = loadSettings;
+$("#pull-btn").onclick = pullModel;
+$("#model-select").onchange = () => {
+  updateModelNote();
+  const name = $("#model-select").value;
+  if (settings.ollama.models.some((m) => m.name === name)) postSettings({ ollama_model: name });
+};
+document.querySelectorAll("[name=provider]").forEach((r) =>
+  r.addEventListener("change", () => postSettings({ provider: r.value }))
+);
+$("#save-key").onclick = () => postSettings({ api_key: $("#api-key").value }).then((d) => d && ($("#api-key").value = ""));
+$("#remove-key").onclick = () => postSettings({ api_key: "" });
+$("#settings-form").addEventListener("submit", () => loadSettings());
 
-// pri prvom spustení bez kľúča rovno ukáž nastavenia
+// pri prvom spustení bez AI rovno ukáž nastavenia
 loadSettings().then((s) => {
   try {
-    if (!s.has_key && !localStorage.getItem("settingsShown")) {
+    if (s.active_provider === "demo" && !localStorage.getItem("settingsShown")) {
       localStorage.setItem("settingsShown", "1");
       dlg.showModal();
     }
@@ -111,6 +211,9 @@ async function generate(mode) {
   }
   const buttons = document.querySelectorAll("[data-mode]");
   buttons.forEach((b) => (b.disabled = true));
+  $("#loading").textContent = settings?.active_provider === "ollama"
+    ? "🖥️ Lokálna AI premýšľa… na bežnom notebooku to môže trvať aj minútu."
+    : "AI premýšľa… 🤔";
   $("#loading").hidden = false;
   try {
     const res = await fetch("/api/generate", {

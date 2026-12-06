@@ -1,10 +1,12 @@
-"""Komunikácia s AI (Claude API) + demo režim bez API kľúča."""
+"""Komunikácia s AI: lokálna (Ollama), Claude API alebo demo režim."""
 
 from __future__ import annotations
 
 import json
 import os
 import re
+
+from app import config, ollama
 
 MAX_CHARS = 120_000  # približne 30k tokenov textu
 MODEL = os.getenv("ANTHROPIC_MODEL", "claude-sonnet-5-5")
@@ -39,8 +41,70 @@ PROMPTS = {
 }
 
 
+# JSON schémy – lokálny model cez ne dostane vynútený formát výstupu
+_STR = {"type": "string"}
+SCHEMAS = {
+    "summary": {
+        "type": "object",
+        "properties": {
+            "title": _STR,
+            "sections": {"type": "array", "items": {
+                "type": "object",
+                "properties": {"heading": _STR, "points": {"type": "array", "items": _STR}},
+                "required": ["heading", "points"]}},
+            "key_terms": {"type": "array", "items": {
+                "type": "object",
+                "properties": {"term": _STR, "definition": _STR},
+                "required": ["term", "definition"]}},
+        },
+        "required": ["title", "sections", "key_terms"],
+    },
+    "flashcards": {
+        "type": "object",
+        "properties": {"cards": {"type": "array", "items": {
+            "type": "object",
+            "properties": {"front": _STR, "back": _STR},
+            "required": ["front", "back"]}}},
+        "required": ["cards"],
+    },
+    "quiz": {
+        "type": "object",
+        "properties": {"questions": {"type": "array", "items": {
+            "type": "object",
+            "properties": {
+                "question": _STR,
+                "options": {"type": "array", "items": _STR, "minItems": 4, "maxItems": 4},
+                "answer": {"type": "integer", "minimum": 0, "maximum": 3},
+                "explanation": _STR},
+            "required": ["question", "options", "answer", "explanation"]}}},
+        "required": ["questions"],
+    },
+}
+
+
+def active_provider() -> tuple[str, str | None]:
+    """Vráti (poskytovateľ, model), ktorý sa reálne použije.
+
+    auto = lokálna AI, ak beží a má model → inak Claude, ak je kľúč → inak demo.
+    """
+    choice = config.get("provider")
+    model = config.get("ollama_model")
+    if choice == "demo":
+        return "demo", None
+    if choice == "claude":
+        return ("claude", MODEL) if config.has_api_key() else ("demo", None)
+    if choice == "ollama":
+        return "ollama", model
+    # auto
+    if ollama.has_model(model):
+        return "ollama", model
+    if config.has_api_key():
+        return "claude", MODEL
+    return "demo", None
+
+
 def is_demo_mode() -> bool:
-    return not os.getenv("ANTHROPIC_API_KEY")
+    return active_provider()[0] == "demo"
 
 
 def _parse_json(raw: str) -> dict:
@@ -79,34 +143,50 @@ def _validate(mode: str, data: dict) -> dict:
 def generate(text: str, mode: str, count: int = 10) -> dict:
     if mode not in PROMPTS:
         raise ValueError(f"Neznámy režim: {mode}")
-    text = text[:MAX_CHARS]
+    provider, model = active_provider()
 
-    if is_demo_mode():
-        data = _demo(text, mode, count)
+    if provider == "demo":
+        data = _demo(text[:MAX_CHARS], mode, count)
+    elif provider == "ollama":
+        text = text[: ollama.MAX_LOCAL_CHARS]
+        raw = ollama.chat(
+            model,
+            SYSTEM_PROMPT,
+            f"<material>\n{text}\n</material>\n\n" + PROMPTS[mode].format(count=count),
+            SCHEMAS[mode],
+        )
+        data = _parse_json(raw)
     else:
         import anthropic
 
+        text = text[:MAX_CHARS]
+
         client = anthropic.Anthropic()
-        message = client.messages.create(
-            model=MODEL,
-            max_tokens=8000,
-            system=SYSTEM_PROMPT,
-            messages=[
-                {
-                    "role": "user",
-                    "content": (
-                        f"<material>\n{text}\n</material>\n\n"
-                        + PROMPTS[mode].format(count=count)
-                    ),
-                }
-            ],
-        )
+        try:
+            message = client.messages.create(
+                model=MODEL,
+                max_tokens=8000,
+                system=SYSTEM_PROMPT,
+                messages=[
+                    {
+                        "role": "user",
+                        "content": (
+                            f"<material>\n{text}\n</material>\n\n"
+                            + PROMPTS[mode].format(count=count)
+                        ),
+                    }
+                ],
+            )
+        except anthropic.APIError as exc:
+            raise ValueError(f"Chyba Claude API: {exc}") from exc
         raw = "".join(b.text for b in message.content if b.type == "text")
         data = _parse_json(raw)
 
     data = _validate(mode, data)
     data["mode"] = mode
-    data["demo"] = is_demo_mode()
+    data["provider"] = provider
+    data["model"] = model
+    data["demo"] = provider == "demo"
     return data
 
 

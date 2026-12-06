@@ -10,22 +10,63 @@
   <header>
     <h1>📚 AI študijný parťák</h1>
     <p>Nahraj prednášku a priprav sa na skúšku za zlomok času.</p>
-    <span id="demo-badge" class="badge hidden">Demo režim – bez AI kľúča · nastav ho v ⚙️</span>
+    <span id="ai-badge" class="badge"></span>
     <button id="open-settings" class="settings-btn" title="Nastavenia">⚙️</button>
   </header>
 
   <dialog id="settings">
     <form method="dialog" id="settings-form">
-      <h2>Nastavenia</h2>
-      <p class="muted">Pre skutočné AI výstupy potrebuješ API kľúč z
-        <b>console.anthropic.com</b> → API Keys. Uloží sa iba v tvojom počítači.</p>
-      <p id="key-status" class="muted"></p>
-      <input type="password" id="api-key" placeholder="sk-ant-…" autocomplete="off" />
+      <h2>Nastavenia AI</h2>
+
+      <fieldset class="providers">
+        <label><input type="radio" name="provider" value="auto" />
+          <b>Automaticky</b> <span class="muted">– lokálna AI, ak je pripravená, inak Claude, inak demo</span></label>
+        <label><input type="radio" name="provider" value="ollama" />
+          <b>🖥️ Lokálna AI</b> <span class="muted">– zadarmo, offline, súkromné</span></label>
+        <label><input type="radio" name="provider" value="claude" />
+          <b>☁️ Claude API</b> <span class="muted">– najlepšia kvalita, potrebuje kľúč</span></label>
+        <label><input type="radio" name="provider" value="demo" />
+          <b>Demo</b> <span class="muted">– bez AI, jednoduché doplňovačky</span></label>
+      </fieldset>
+
+      <section class="panel">
+        <h3>🖥️ Lokálna AI (Ollama)</h3>
+        <div id="ollama-off" hidden>
+          <p>Ollama nebeží. Je to bezplatný program, ktorý spúšťa AI priamo v tvojom počítači.</p>
+          <ol class="steps">
+            <li>Stiahni a nainštaluj ju z <b>ollama.com/download</b></li>
+            <li>Spusti ju (beží potichu na pozadí)</li>
+            <li>Klikni <i>Skontrolovať znova</i> a stiahni model</li>
+          </ol>
+          <button type="button" class="secondary" id="recheck">🔄 Skontrolovať znova</button>
+        </div>
+        <div id="ollama-on" hidden>
+          <p class="ok">✔ Ollama beží</p>
+          <label class="field">Model
+            <select id="model-select"></select>
+          </label>
+          <p id="model-note" class="muted"></p>
+          <button type="button" id="pull-btn" hidden>⬇️ Stiahnuť model</button>
+          <div id="pull-progress" hidden>
+            <progress id="pull-bar" max="100" value="0"></progress>
+            <span id="pull-text" class="muted"></span>
+          </div>
+        </div>
+      </section>
+
+      <section class="panel">
+        <h3>☁️ Claude API</h3>
+        <p id="key-status" class="muted"></p>
+        <input type="password" id="api-key" placeholder="sk-ant-… (z console.anthropic.com)" autocomplete="off" />
+        <div class="actions">
+          <button type="button" class="secondary" id="save-key">Uložiť kľúč</button>
+          <button type="button" class="secondary" id="remove-key">Odstrániť</button>
+        </div>
+      </section>
+
       <p id="settings-error" class="error" hidden></p>
-      <div class="actions">
-        <button type="submit" id="save-key">Uložiť</button>
-        <button type="button" class="secondary" id="remove-key">Odstrániť kľúč</button>
-        <button type="button" class="secondary" id="close-settings">Zavrieť</button>
+      <div class="actions end">
+        <button type="submit">Hotovo</button>
       </div>
     </form>
   </dialog>
@@ -56,7 +97,7 @@
 
     <!-- 3. Výsledok -->
     <section class="card" id="result-card" hidden>
-      <div id="loading" class="loading" hidden>AI premýšľa… 🤔</div>
+      <div id="loading" class="loading" hidden></div>
       <div id="error" class="error" hidden></div>
       <div id="result"></div>
     </section>
