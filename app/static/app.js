@@ -180,6 +180,8 @@ document.querySelectorAll("[name=provider]").forEach((r) =>
 );
 $("#settings-form").addEventListener("submit", () => loadSettings());
 
+fetch("/api/health").then((r) => r.json()).then((h) => ($("#version").textContent = "v" + h.version));
+
 // pri prvom spustení bez AI rovno ukáž nastavenia
 loadSettings().then((s) => {
   try {

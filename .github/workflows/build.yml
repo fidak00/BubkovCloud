@@ -90,13 +90,28 @@ jobs:
       - uses: softprops/action-gh-release@v2
         with:
           files: "*.zip"
+          # zatiaľ pre-release; stabilné vydanie = zmeň na false
+          prerelease: true
+          name: AI študijný parťák ${{ github.ref_name }}
           body: |
-            ## AI študijný parťák ${{ github.ref_name }}
+            Desktopová appka, ktorá z prednášky (PDF/text) vytvorí **zhrnutie, kartičky a test**.
+            Funguje **zadarmo** – Gemini → Groq → lokálna AI, pri limite sama prepne na ďalšiu.
 
+            ### Inštalácia
             **Windows:** stiahni `StudijnyPartak-Windows.zip`, rozbaľ a spusti `StudijnyPartak.exe`.
-            Ak Windows ukáže „Windows chránil váš počítač“ → *Ďalšie informácie* → *Spustiť aj tak*.
+            Pri hláške „Windows chránil váš počítač“ → *Ďalšie informácie* → *Spustiť aj tak*.
 
             **macOS:** stiahni `StudijnyPartak-macOS.zip`, rozbaľ a presuň appku do Aplikácií.
             Pri prvom spustení: pravý klik → *Otvoriť* → *Otvoriť* (appka nie je podpísaná).
 
-            Pri prvom spustení zadaj v ⚙️ svoj Anthropic API kľúč (bez neho beží demo režim).
+            ### Prvé spustenie
+            Otvorí sa ⚙️ Nastavenia. Vlož bezplatný kľúč z
+            [aistudio.google.com/apikey](https://aistudio.google.com/apikey) (Gemini)
+            a ako zálohu z [console.groq.com/keys](https://console.groq.com/keys) (Groq).
+            Na prácu bez internetu nainštaluj [Ollamu](https://ollama.com/download) a stiahni model priamo v appke.
+
+            ### Čo je nové vo verzii 1.0.0
+            - zhrnutie, kartičky na učenie a test z PDF/TXT
+            - bezplatné AI: Google Gemini, Groq, lokálna AI cez Ollamu + voliteľne Claude
+            - automatické prepínanie pri limite alebo výpadku
+            - desktop appka pre Windows a macOS

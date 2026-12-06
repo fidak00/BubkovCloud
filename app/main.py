@@ -24,12 +24,12 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 from pypdf import PdfReader
 
-from app import cloud, config, ollama
+from app import __version__, cloud, config, ollama
 from app.ai import LABELS, MAX_CHARS, active_provider, chain, generate
 
 STATIC_DIR = Path(__file__).parent / "static"
 
-app = FastAPI(title="AI študijný parťák")
+app = FastAPI(title="AI študijný parťák", version=__version__)
 app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
 
 
@@ -53,7 +53,8 @@ def ping() -> dict:
 @app.get("/api/health")
 def health() -> dict:
     provider, model = active_provider()
-    return {"ok": True, "demo_mode": provider == "demo", "provider": provider, "model": model}
+    return {"ok": True, "version": __version__, "demo_mode": provider == "demo",
+            "provider": provider, "model": model}
 
 
 class SettingsRequest(BaseModel):

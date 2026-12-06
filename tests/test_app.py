@@ -33,7 +33,7 @@ def client(monkeypatch, tmp_path):
 
 def test_health(client):
     assert client.get("/api/health").json() == {
-        "ok": True, "demo_mode": True, "provider": "demo", "model": None}
+        "ok": True, "version": "1.0.0", "demo_mode": True, "provider": "demo", "model": None}
 
 
 def test_index(client):
