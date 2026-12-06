@@ -49,7 +49,7 @@ def start_server() -> tuple[uvicorn.Server, str]:
     url = f"http://127.0.0.1:{port}"
     for _ in range(100):  # max ~10 s
         try:
-            urllib.request.urlopen(url + "/api/health", timeout=0.5)
+            urllib.request.urlopen(url + "/api/ping", timeout=1)
             return server, url
         except OSError:
             time.sleep(0.1)
@@ -57,6 +57,15 @@ def start_server() -> tuple[uvicorn.Server, str]:
 
 
 def selftest() -> int:
+    # v okennom režime by neodchytená výnimka otvorila chybové okno a CI by čakalo
+    try:
+        return _selftest()
+    except Exception as exc:  # noqa: BLE001
+        print("SELFTEST FAIL", repr(exc))
+        return 1
+
+
+def _selftest() -> int:
     server, url = start_server()
     body = urllib.request.urlopen(url + "/").read().decode("utf-8")
     js = urllib.request.urlopen(url + "/static/app.js").read().decode("utf-8")
@@ -66,7 +75,7 @@ def selftest() -> int:
                          "mode": "quiz", "count": 3}).encode(),
         headers={"Content-Type": "application/json"},
     )
-    quiz = json.loads(urllib.request.urlopen(req).read())
+    quiz = json.loads(urllib.request.urlopen(req, timeout=60).read())
     ok = "študijný parťák" in body and "renderQuiz" in js and len(quiz["questions"]) > 0
     server.should_exit = True
     print("SELFTEST", "OK" if ok else "FAIL", url)

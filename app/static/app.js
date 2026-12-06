@@ -84,8 +84,8 @@ async function postSettings(body) {
   return data;
 }
 
-async function loadSettings() {
-  const s = await (await fetch("/api/settings")).json();
+async function loadSettings(fresh = false) {
+  const s = await (await fetch("/api/settings" + (fresh ? "?fresh=1" : ""))).json();
   applySettings(s);
   return s;
 }
@@ -136,8 +136,8 @@ async function pullModel() {
   }
 }
 
-$("#open-settings").onclick = () => { loadSettings(); dlg.showModal(); };
-$("#recheck").onclick = loadSettings;
+$("#open-settings").onclick = () => { loadSettings(true); dlg.showModal(); };
+$("#recheck").onclick = () => loadSettings(true);
 $("#pull-btn").onclick = pullModel;
 $("#model-select").onchange = () => {
   updateModelNote();

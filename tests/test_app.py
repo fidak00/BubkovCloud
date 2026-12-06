@@ -26,6 +26,7 @@ def client(monkeypatch, tmp_path):
     monkeypatch.setattr(cfg, "CONFIG_FILE", tmp_path / "config.json")
     # Ollama „nebeží“ (aj keby u vývojára náhodou bežala)
     monkeypatch.setattr(oll, "OLLAMA_URL", "http://127.0.0.1:9")
+    oll.invalidate_cache()
     return TestClient(app)
 
 
@@ -155,6 +156,7 @@ def fake_ollama(monkeypatch):
         return httpx.Client(base_url="http://ollama.test", transport=httpx.MockTransport(handler))
 
     monkeypatch.setattr(oll, "_client", fake_client)
+    oll.invalidate_cache()
     return calls
 
 
@@ -204,3 +206,16 @@ def test_pull_rejects_bad_name(client, fake_ollama):
 def test_demo_provider_forced(client, fake_ollama):
     client.post("/api/settings", json={"provider": "demo"})
     assert client.get("/api/health").json()["provider"] == "demo"
+
+
+def test_ollama_status_is_cached(client, fake_ollama):
+    for _ in range(5):
+        client.get("/api/health")
+    assert sum(1 for path, _ in fake_ollama if path == "/api/tags") == 1
+    client.get("/api/settings?fresh=1")  # „Skontrolovať znova“ obíde cache
+    assert sum(1 for path, _ in fake_ollama if path == "/api/tags") == 2
+
+
+def test_ping_is_cheap(client, fake_ollama):
+    assert client.get("/api/ping").json() == {"ok": True}
+    assert fake_ollama == []

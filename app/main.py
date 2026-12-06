@@ -47,6 +47,12 @@ def index() -> FileResponse:
     return FileResponse(STATIC_DIR / "index.html")
 
 
+@app.get("/api/ping")
+def ping() -> dict:
+    """Rýchla kontrola, že server beží (bez zisťovania stavu AI)."""
+    return {"ok": True}
+
+
 @app.get("/api/health")
 def health() -> dict:
     provider, model = active_provider()
@@ -61,7 +67,9 @@ class SettingsRequest(BaseModel):
 
 
 @app.get("/api/settings")
-def get_settings() -> dict:
+def get_settings(fresh: bool = False) -> dict:
+    if fresh:
+        ollama.invalidate_cache()
     provider, model = active_provider()
     return {
         "provider": config.get("provider"),

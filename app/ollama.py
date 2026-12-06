@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import time
 from typing import Iterator
 
 import httpx
@@ -34,19 +35,36 @@ def _client(timeout: float = 5.0) -> httpx.Client:
     return httpx.Client(base_url=OLLAMA_URL, timeout=timeout, trust_env=False)
 
 
-def status() -> dict:
-    """Beží Ollama? Aké modely sú stiahnuté?"""
+_cache: dict = {"at": 0.0, "value": None}
+CACHE_SECONDS = 5.0
+
+
+def status(fresh: bool = False) -> dict:
+    """Beží Ollama? Aké modely sú stiahnuté?
+
+    Výsledok sa na pár sekúnd cachuje – na Windows trvá zistenie, že
+    Ollama nebeží (zatvorený port), aj ~1–2 s a nechceme to pri každej požiadavke.
+    """
+    now = time.monotonic()
+    if not fresh and _cache["value"] is not None and now - _cache["at"] < CACHE_SECONDS:
+        return _cache["value"]
     try:
-        with _client(2.0) as c:
+        with _client(httpx.Timeout(3.0, connect=0.5)) as c:
             r = c.get("/api/tags")
             r.raise_for_status()
             models = [
                 {"name": m["name"], "size": m.get("size", 0)}
                 for m in r.json().get("models", [])
             ]
-        return {"running": True, "models": models}
+        value = {"running": True, "models": models}
     except (httpx.HTTPError, ValueError):
-        return {"running": False, "models": []}
+        value = {"running": False, "models": []}
+    _cache.update(at=time.monotonic(), value=value)
+    return value
+
+
+def invalidate_cache() -> None:
+    _cache["value"] = None
 
 
 def has_model(name: str) -> bool:
@@ -66,6 +84,7 @@ def pull(name: str) -> Iterator[bytes]:
             for line in r.iter_lines():
                 if line.strip():
                     yield (line + "\n").encode()
+        invalidate_cache()  # nový model → obnov zoznam
     except httpx.HTTPError as exc:
         yield (json.dumps({"error": f"Ollama nie je dostupná: {exc}"}) + "\n").encode()
 
