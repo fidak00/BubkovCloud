@@ -1,0 +1,310 @@
+<!DOCTYPE html>
+<html lang="sk">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Študijný parťák</title>
+  <link rel="stylesheet" href="/static/vendor/katex/katex.min.css" />
+  <link rel="stylesheet" href="/static/style.css" />
+</head>
+<body>
+<div class="app">
+
+  <!-- ============ Tabuľa: história ============ -->
+  <aside class="board" aria-label="História">
+    <div class="brand">
+      <svg viewBox="0 0 32 32" aria-hidden="true"><path d="M4 8c4-2 8-2 12 1v17c-4-3-8-3-12-1z" fill="#e8efe9"/><path d="M28 8c-4-2-8-2-12 1v17c4-3 8-3 12-1z" fill="#c9dbd3"/><path d="M24 3l1.2 2.8L28 7l-2.8 1.2L24 11l-1.2-2.8L20 7l2.8-1.2z" fill="#f4e04d"/></svg>
+      <span>Študijný parťák</span>
+    </div>
+    <button id="new-btn" class="board-new">Nový materiál</button>
+
+    <h2 class="board-h">Moje testy a kartičky</h2>
+    <ul id="history" class="history"></ul>
+    <p id="history-empty" class="history-empty" hidden>Všetko, čo vytvoríš, sa uloží sem – aj s výsledkami pokusov.</p>
+
+    <div class="board-foot">
+      <button id="open-settings" class="board-settings">
+        <span class="dot" id="ai-dot"></span>
+        <span id="ai-badge">Nastavenia AI</span>
+      </button>
+      <span id="version" class="version"></span>
+    </div>
+  </aside>
+
+  <!-- ============ Papier: pracovná plocha ============ -->
+  <main class="paper">
+
+    <!-- ---------- Vytvorenie ---------- -->
+    <section id="view-create" class="view">
+      <header class="page-head">
+        <h1>Z čoho sa dnes učíš?</h1>
+        <p>Nahraj prednášku alebo vlož text. Potom si vyber, čo z neho chceš vytvoriť.</p>
+      </header>
+
+      <div class="sheet material">
+        <label class="drop" id="drop">
+          <input type="file" id="file" accept=".pdf,.txt,.md" hidden />
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 16V4m0 0l-4 4m4-4l4 4M5 14v4a2 2 0 002 2h10a2 2 0 002-2v-4" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
+          <span><b>Pretiahni sem PDF alebo TXT</b> alebo klikni a vyber súbor</span>
+        </label>
+        <textarea id="text" rows="7" placeholder="…alebo sem vlož text z prednášky, skrípt či poznámok"></textarea>
+        <p id="info" class="info"></p>
+      </div>
+
+      <div class="modes" role="tablist" aria-label="Čo vytvoriť">
+        <button role="tab" data-mode="quiz" aria-selected="true">
+          <b>Test</b><span>otázky ako na skúške</span>
+        </button>
+        <button role="tab" data-mode="flashcards" aria-selected="false">
+          <b>Kartičky</b><span>pojmy, vzorce, otázky</span>
+        </button>
+        <button role="tab" data-mode="summary" aria-selected="false">
+          <b>Zhrnutie</b><span>od stručného po ťahák</span>
+        </button>
+      </div>
+
+      <!-- Test -->
+      <div class="sheet builder" id="builder-quiz">
+        <div class="presets" aria-label="Rýchle predvoľby">
+          <span class="presets-label">Predvoľby:</span>
+          <button type="button" data-preset="quick">Rýchly test</button>
+          <button type="button" data-preset="exam">Ako na skúške</button>
+          <button type="button" data-preset="calc">Výpočtové príklady</button>
+          <button type="button" data-preset="tf">Pravda / nepravda</button>
+        </div>
+
+        <fieldset class="field">
+          <legend>Typy otázok</legend>
+          <div class="chips" id="q-types">
+            <label class="chip"><input type="checkbox" value="single" checked /><span>ABC<small>jedna správna</small></span></label>
+            <label class="chip"><input type="checkbox" value="multi" /><span>Viac správnych<small>vyber všetky</small></span></label>
+            <label class="chip"><input type="checkbox" value="truefalse" /><span>Pravda / nepravda<small>tvrdenia</small></span></label>
+            <label class="chip"><input type="checkbox" value="fill" /><span>Doplňovačka<small>napíš chýbajúci výraz</small></span></label>
+            <label class="chip"><input type="checkbox" value="numeric" /><span>Výpočet<small>príklad s číslom a jednotkou</small></span></label>
+            <label class="chip"><input type="checkbox" value="open" /><span>Otvorená<small>vysvetli vlastnými slovami</small></span></label>
+          </div>
+        </fieldset>
+
+        <div class="grid-2">
+          <div class="field">
+            <label for="q-count">Počet otázok <output id="q-count-out">10</output></label>
+            <input type="range" id="q-count" min="3" max="40" value="10" />
+          </div>
+          <fieldset class="field">
+            <legend>Počet možností pri ABC</legend>
+            <div class="seg" id="q-choices">
+              <label><input type="radio" name="q-choices" value="3" /><span>3</span></label>
+              <label><input type="radio" name="q-choices" value="4" checked /><span>4</span></label>
+              <label><input type="radio" name="q-choices" value="5" /><span>5</span></label>
+            </div>
+          </fieldset>
+        </div>
+
+        <fieldset class="field">
+          <legend>Obtiažnosť</legend>
+          <div class="seg" id="q-difficulty">
+            <label><input type="radio" name="q-difficulty" value="easy" /><span>Ľahká</span></label>
+            <label><input type="radio" name="q-difficulty" value="medium" /><span>Stredná</span></label>
+            <label><input type="radio" name="q-difficulty" value="hard" /><span>Ťažká</span></label>
+            <label><input type="radio" name="q-difficulty" value="mixed" checked /><span>Zmiešaná</span></label>
+          </div>
+        </fieldset>
+
+        <div class="grid-2">
+          <fieldset class="field">
+            <legend>Priebeh</legend>
+            <div class="seg" id="q-run">
+              <label><input type="radio" name="q-run" value="learn" checked /><span>Učenie</span></label>
+              <label><input type="radio" name="q-run" value="exam" /><span>Skúška</span></label>
+            </div>
+            <p class="hint" id="q-run-hint">Po každej otázke hneď uvidíš, či máš pravdu, aj s vysvetlením.</p>
+          </fieldset>
+          <div class="field" id="q-timer-field">
+            <label for="q-timer">Časový limit</label>
+            <select id="q-timer">
+              <option value="0">bez limitu</option>
+              <option value="10">10 minút</option>
+              <option value="20">20 minút</option>
+              <option value="30">30 minút</option>
+              <option value="45">45 minút</option>
+              <option value="60">60 minút</option>
+              <option value="90">90 minút</option>
+            </select>
+          </div>
+        </div>
+
+        <div class="field">
+          <label for="q-focus">Zameraj sa na <span class="optional">(nepovinné)</span></label>
+          <input type="text" id="q-focus" maxlength="300" placeholder="napr. Newtonove zákony, kapitola 3, len definície" />
+        </div>
+      </div>
+
+      <!-- Kartičky -->
+      <div class="sheet builder" id="builder-flashcards" hidden>
+        <div class="field">
+          <label for="c-count">Počet kartičiek <output id="c-count-out">15</output></label>
+          <input type="range" id="c-count" min="5" max="60" value="15" />
+        </div>
+        <fieldset class="field">
+          <legend>Čo má byť na kartičkách</legend>
+          <div class="seg seg-wide" id="c-kind">
+            <label><input type="radio" name="c-kind" value="mix" checked /><span>Mix</span></label>
+            <label><input type="radio" name="c-kind" value="terms" /><span>Pojmy a definície</span></label>
+            <label><input type="radio" name="c-kind" value="formulas" /><span>Vzorce</span></label>
+            <label><input type="radio" name="c-kind" value="questions" /><span>Otázky a odpovede</span></label>
+          </div>
+        </fieldset>
+        <div class="field">
+          <label for="c-focus">Zameraj sa na <span class="optional">(nepovinné)</span></label>
+          <input type="text" id="c-focus" maxlength="300" placeholder="napr. jednotky a veličiny" />
+        </div>
+      </div>
+
+      <!-- Zhrnutie -->
+      <div class="sheet builder" id="builder-summary" hidden>
+        <fieldset class="field">
+          <legend>Rozsah</legend>
+          <div class="seg seg-wide" id="s-length">
+            <label><input type="radio" name="s-length" value="short" /><span>Stručné</span></label>
+            <label><input type="radio" name="s-length" value="normal" checked /><span>Bežné</span></label>
+            <label><input type="radio" name="s-length" value="detailed" /><span>Podrobné</span></label>
+            <label><input type="radio" name="s-length" value="cheatsheet" /><span>Ťahák na skúšku</span></label>
+          </div>
+        </fieldset>
+        <label class="check"><input type="checkbox" id="s-formulas" checked /> Pridať prehľad všetkých vzorcov</label>
+        <div class="field">
+          <label for="s-focus">Zameraj sa na <span class="optional">(nepovinné)</span></label>
+          <input type="text" id="s-focus" maxlength="300" placeholder="napr. len 2. polovica prednášky" />
+        </div>
+      </div>
+
+      <div class="create-bar">
+        <button id="create-btn" class="primary">Vytvoriť test</button>
+        <span id="create-note" class="create-note"></span>
+      </div>
+      <div id="create-status" class="status" hidden></div>
+    </section>
+
+    <!-- ---------- Učenie: test / kartičky / zhrnutie ---------- -->
+    <section id="view-session" class="view" hidden>
+      <div class="session-head">
+        <button id="back-btn" class="ghost">‹ Späť</button>
+        <div class="session-title">
+          <h1 id="session-title"></h1>
+          <p id="session-meta" class="session-meta"></p>
+        </div>
+      </div>
+      <div id="session-body"></div>
+    </section>
+  </main>
+</div>
+
+<!-- ============ Nastavenia AI ============ -->
+<dialog id="settings" aria-labelledby="settings-h">
+  <form method="dialog" id="settings-form">
+    <div class="dlg-head">
+      <h2 id="settings-h">Nastavenia AI</h2>
+      <button type="submit" class="ghost" aria-label="Zavrieť">Zavrieť</button>
+    </div>
+    <p id="chain-info" class="chain"></p>
+
+    <fieldset class="providers">
+      <legend class="sr-only">Ktorú AI používať</legend>
+      <label><input type="radio" name="provider" value="auto" /> <b>Automaticky</b> <span class="tag free">odporúčané</span>
+        <span class="muted">najlepšia dostupná AI, pri limite sama prepne na ďalšiu</span></label>
+      <label><input type="radio" name="provider" value="gemini" /> <b>Gemini</b> <span class="tag free">zadarmo</span></label>
+      <label><input type="radio" name="provider" value="groq" /> <b>Groq</b> <span class="tag free">zadarmo</span></label>
+      <label><input type="radio" name="provider" value="ollama" /> <b>Lokálna AI</b> <span class="tag free">zadarmo, offline</span></label>
+      <label><input type="radio" name="provider" value="claude" /> <b>Claude</b> <span class="tag paid">platené</span></label>
+      <label><input type="radio" name="provider" value="demo" /> <b>Demo</b> <span class="muted">bez AI</span></label>
+    </fieldset>
+
+    <details class="panel" data-key="gemini" open>
+      <summary>Google Gemini <span class="tag free">zadarmo</span> <span class="status-txt"></span></summary>
+      <p class="muted">Najlepšia kvalita zadarmo, zvládne aj celé skriptá.</p>
+      <ol class="steps">
+        <li>Otvor <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener">aistudio.google.com/apikey</a> a prihlás sa Google účtom.</li>
+        <li>Klikni <i>Create API key</i>, skopíruj ho a vlož sem.</li>
+      </ol>
+      <p class="muted small">Pri bezplatnom kľúči môže Google použiť texty na zlepšovanie svojich služieb.</p>
+      <div class="key-row">
+        <input type="password" class="key-input" placeholder="Vlož Gemini kľúč" autocomplete="off" />
+        <button type="button" class="save-key">Uložiť</button>
+      </div>
+      <div class="key-actions">
+        <button type="button" class="ghost test-key">Otestovať</button>
+        <button type="button" class="ghost remove-key">Odstrániť kľúč</button>
+      </div>
+      <p class="test-result" hidden></p>
+    </details>
+
+    <details class="panel" data-key="groq">
+      <summary>Groq <span class="tag free">zadarmo</span> <span class="status-txt"></span></summary>
+      <p class="muted">Veľmi rýchly, model gpt-oss-120b. Z dlhých textov použije len začiatok (asi 12 000 znakov).</p>
+      <ol class="steps">
+        <li>Otvor <a href="https://console.groq.com/keys" target="_blank" rel="noopener">console.groq.com/keys</a> a zaregistruj sa (bez karty).</li>
+        <li>Klikni <i>Create API Key</i>, skopíruj ho a vlož sem.</li>
+      </ol>
+      <div class="key-row">
+        <input type="password" class="key-input" placeholder="gsk_…" autocomplete="off" />
+        <button type="button" class="save-key">Uložiť</button>
+      </div>
+      <div class="key-actions">
+        <button type="button" class="ghost test-key">Otestovať</button>
+        <button type="button" class="ghost remove-key">Odstrániť kľúč</button>
+      </div>
+      <p class="test-result" hidden></p>
+    </details>
+
+    <details class="panel" id="ollama-panel">
+      <summary>Lokálna AI (Ollama) <span class="tag free">zadarmo, offline</span> <span class="status-txt" id="ollama-status"></span></summary>
+      <div id="ollama-off" hidden>
+        <p class="muted">Beží priamo v počítači, funguje aj bez internetu. Je pomalšia a slabšia ako cloud.</p>
+        <ol class="steps">
+          <li>Nainštaluj Ollamu z <a href="https://ollama.com/download" target="_blank" rel="noopener">ollama.com/download</a> a spusti ju.</li>
+          <li>Klikni <i>Skontrolovať znova</i> a stiahni model.</li>
+        </ol>
+        <button type="button" class="ghost" id="recheck">Skontrolovať znova</button>
+      </div>
+      <div id="ollama-on" hidden>
+        <label class="field-inline">Model <select id="model-select"></select></label>
+        <p id="model-note" class="muted small"></p>
+        <button type="button" id="pull-btn" hidden>Stiahnuť model</button>
+        <div id="pull-progress" hidden>
+          <progress id="pull-bar" max="100" value="0"></progress>
+          <span id="pull-text" class="muted small"></span>
+        </div>
+      </div>
+    </details>
+
+    <details class="panel" data-key="claude">
+      <summary>Claude <span class="tag paid">platené</span> <span class="status-txt"></span></summary>
+      <p class="muted">Najvyššia kvalita. Kľúč z <a href="https://console.anthropic.com/settings/keys" target="_blank" rel="noopener">console.anthropic.com</a>, treba kredit (od 5 $).</p>
+      <label class="field-inline">Model <select id="claude-model"></select></label>
+      <div class="key-row">
+        <input type="password" class="key-input" placeholder="sk-ant-…" autocomplete="off" />
+        <button type="button" class="save-key">Uložiť</button>
+      </div>
+      <div class="key-actions">
+        <button type="button" class="ghost test-key">Otestovať</button>
+        <button type="button" class="ghost remove-key">Odstrániť kľúč</button>
+      </div>
+      <p class="test-result" hidden></p>
+    </details>
+
+    <p id="settings-error" class="error" hidden></p>
+  </form>
+</dialog>
+
+<script src="/static/vendor/katex/katex.min.js"></script>
+<script src="/static/vendor/katex/auto-render.min.js"></script>
+<script src="/static/js/core.js"></script>
+<script src="/static/js/settings.js"></script>
+<script src="/static/js/library.js"></script>
+<script src="/static/js/builder.js"></script>
+<script src="/static/js/quiz.js"></script>
+<script src="/static/js/cards.js"></script>
+<script src="/static/js/summary.js"></script>
+<script src="/static/js/main.js"></script>
+</body>
+</html>

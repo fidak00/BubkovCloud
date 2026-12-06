@@ -1,0 +1,119 @@
+name: Testy a zostavenie appky
+
+on:
+  push:
+    branches: ["**"]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: write  # na vytvorenie Release pri tagu v*
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - run: pip install -r requirements.txt
+      - run: pytest -q
+
+  build:
+    # .exe/.app sa zostavujú pri tagu (v0.1.0, …), ručne cez „Run workflow“
+    # alebo keď správa commitu obsahuje [build] – aby sa zbytočne neminuli
+    # minúty (macOS stojí 10× viac)
+    if: >-
+      startsWith(github.ref, 'refs/tags/v') ||
+      github.event_name == 'workflow_dispatch' ||
+      contains(github.event.head_commit.message, '[build]')
+    needs: test
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            artifact: StudijnyPartak-Windows
+          - os: macos-latest
+            artifact: StudijnyPartak-macOS
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - run: pip install -r requirements.txt -r requirements-desktop.txt
+
+      - name: Zostav appku
+        run: python build.py
+
+      - name: Selftest (Windows)
+        if: runner.os == 'Windows'
+        timeout-minutes: 3
+        shell: pwsh
+        run: |
+          $p = Start-Process -FilePath dist/StudijnyPartak.exe -ArgumentList '--selftest' -Wait -PassThru
+          "exit code: $($p.ExitCode)"
+          if ($p.ExitCode -ne 0) { exit 1 }
+
+      - name: Selftest (macOS)
+        if: runner.os == 'macOS'
+        timeout-minutes: 3
+        run: ./dist/StudijnyPartak.app/Contents/MacOS/StudijnyPartak --selftest
+
+      - name: Zabaľ (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: Compress-Archive -Path dist/StudijnyPartak.exe -DestinationPath ${{ matrix.artifact }}.zip
+
+      - name: Zabaľ (macOS)
+        if: runner.os == 'macOS'
+        run: cd dist && ditto -c -k --keepParent StudijnyPartak.app ../${{ matrix.artifact }}.zip
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.artifact }}
+          path: ${{ matrix.artifact }}.zip
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          merge-multiple: true
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: "*.zip"
+          # zatiaľ pre-release; stabilné vydanie = zmeň na false
+          prerelease: true
+          name: AI študijný parťák ${{ github.ref_name }}
+          body: |
+            Desktopová appka, ktorá z prednášky (PDF/text) vytvorí **zhrnutie, kartičky a test**.
+            Funguje **zadarmo** – Gemini → Groq → lokálna AI, pri limite sama prepne na ďalšiu.
+
+            ### Inštalácia
+            **Windows:** stiahni `StudijnyPartak-Windows.zip`, rozbaľ a spusti `StudijnyPartak.exe`.
+            Pri hláške „Windows chránil váš počítač“ → *Ďalšie informácie* → *Spustiť aj tak*.
+
+            **macOS:** stiahni `StudijnyPartak-macOS.zip`, rozbaľ a presuň appku do Aplikácií.
+            Pri prvom spustení: pravý klik → *Otvoriť* → *Otvoriť* (appka nie je podpísaná).
+
+            ### Prvé spustenie
+            Otvorí sa ⚙️ Nastavenia. Vlož bezplatný kľúč z
+            [aistudio.google.com/apikey](https://aistudio.google.com/apikey) (Gemini)
+            a ako zálohu z [console.groq.com/keys](https://console.groq.com/keys) (Groq).
+            Na prácu bez internetu nainštaluj [Ollamu](https://ollama.com/download) a stiahni model priamo v appke.
+
+            ### Čo appka vie
+            - test podľa teba: ABC, viac správnych, pravda/nepravda, doplňovačka, výpočty, otvorené otázky
+            - režim učenie alebo skúška s časovým limitom, známka A–FX, zopakovanie chybných otázok
+            - kartičky (pojmy, vzorce, otázky) a zhrnutie až po ťahák so všetkými vzorcami
+            - vzorce sa zobrazujú ako skutočná matematika (aj offline)
+            - história testov s výsledkami
+            - bezplatné AI: Google Gemini, Groq, lokálna AI cez Ollamu + voliteľne Claude, automatické prepínanie
