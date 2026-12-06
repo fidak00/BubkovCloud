@@ -2,9 +2,17 @@
 
 Nahraj prednášku (PDF alebo text) a AI ti z nej pripraví:
 
-- **📝 Zhrnutie** – štruktúrované body + kľúčové pojmy
-- **🃏 Kartičky** – otočné kartičky otázka/odpoveď na aktívne učenie
-- **✅ Test** – otázky s možnosťami, vyhodnotením a vysvetlením
+- **✅ Test podľa teba** – 6 typov otázok (ABC, viac správnych, pravda/nepravda,
+  doplňovačka, výpočtový príklad, otvorená otázka), počet, obtiažnosť, počet
+  možností, zameranie na tému; režim **učenie** (vyhodnotenie hneď) alebo
+  **skúška** (s časovým limitom); výsledok so **známkou A–FX**, prehľad chýb,
+  **zopakovanie chybných otázok**, tlač
+- **🃏 Kartičky** – pojmy / vzorce / otázky, „viem – neviem“, opakovanie neznámych,
+  ovládanie klávesnicou
+- **📝 Zhrnutie** – od stručného po **ťahák na skúšku**, s tabuľkou všetkých vzorcov
+- **∑ Vzorce** – matematika a fyzika sa zobrazujú ako skutočné vzorce (KaTeX,
+  funguje offline); appka opraví aj LaTeX, ktorý AI pošle s chybnými lomkami
+- **🗂 História** – každý test, kartičky aj zhrnutie sa uložia aj s výsledkami pokusov
 
 **Funguje zadarmo** – appka kombinuje viac bezplatných AI a keď jednej
 dôjde limit, **sama prepne na ďalšiu**. Bez internetu použije lokálny model.
@@ -23,7 +31,11 @@ okno cez **pywebview**, balenie cez **PyInstaller**, CI cez **GitHub Actions**.
 | Demo | zadarmo | len doplňovačky | – | – |
 
 **Režim „Automaticky“** skúša poradie **Gemini → Groq → Claude → lokálna AI → demo**
-a použije prvého, ktorý má kľúč a odpovie. Keď Gemini minie denný limit
+a použije prvého, ktorý má kľúč a odpovie. Poskytovateľ, ktorý zlyhá, sa na
+10–15 minút presunie na koniec poradia (*circuit breaker*), takže ďalšie
+požiadavky idú rovno k fungujúcemu. Gemini modely appka zisťuje automaticky
+cez `GET /v1beta/models` a tlačidlo **Otestovať** v nastaveniach vypíše presnú
+príčinu chyby (neplatný kľúč, nepodporovaný región, vypnuté API, limit). Keď Gemini minie denný limit
 (HTTP 429), požiadavka ide automaticky ďalej – používateľ len uvidí, kto
 odpoveď vytvoril. Kľúče sa ukladajú iba v počítači
 (`~/.studijny-partak/config.json`, práva 600) alebo cez premenné
@@ -95,11 +107,13 @@ pytest
 ```
 app/
   main.py        # FastAPI – endpointy /api/extract, /api/generate
-  ai.py          # prompty, JSON schémy, poradie AI a automatické prepínanie
+  ai.py          # poradie AI, automatické prepínanie, circuit breaker
+  prompts.py     # zadania pre AI, typy otázok, JSON schémy, oprava LaTeX, kontrola odpovedí
+  library.py     # história testov a pokusov
   cloud.py       # Gemini, Groq, Claude
   ollama.py      # lokálna AI – stav, zoznam a sťahovanie modelov, chat
   config.py      # uloženie API kľúča
-  static/        # frontend (index.html, style.css, app.js)
+  static/        # frontend: index.html, style.css, js/ (moduly), vendor/ (KaTeX, písma)
 desktop.py       # desktop spúšťač (pywebview)
 build.py         # zostavenie cez PyInstaller
 .github/workflows/build.yml  # CI: testy + .exe/.app + Release
@@ -114,6 +128,9 @@ tests/           # pytest testy
 | POST   | `/api/extract`  | nahraj `.pdf` / `.txt` / `.md` → vráti text        |
 | POST   | `/api/generate` | `{text, mode: summary\|flashcards\|quiz, count}`   |
 | GET/POST | `/api/settings` | režim AI, poradie, kľúče, modely              |
+| POST   | `/api/settings/test` | skúšobná požiadavka, vráti presnú chybu      |
+| GET/DELETE/PATCH | `/api/library[/{id}]` | história                          |
+| POST   | `/api/library/{id}/attempt` | uloží výsledok pokusu               |
 | POST   | `/api/ollama/pull` | stiahne lokálny model, priebeh ako NDJSON stream |
 
 ## Plán (roadmap)
@@ -121,10 +138,13 @@ tests/           # pytest testy
 - [x] MVP: PDF/text → zhrnutie, kartičky, test
 - [ ] Ukladanie predmetov a materiálov (SQLite)
 - [ ] Opakovanie s rozostupmi (spaced repetition – algoritmus SM-2)
+- [ ] Hodnotenie otvorených otázok pomocou AI
 - [ ] „Vysvetli mi to inak“ – chat nad materiálom
 - [ ] OCR pre naskenované skriptá
 - [ ] Prihlasovanie a zdieľanie balíčkov kartičiek so spolužiakmi
 - [x] Desktop appka (.exe / .app) + GitHub Actions CI
 - [x] Lokálna AI cez Ollamu – zadarmo a offline
 - [x] Viac bezplatných AI (Gemini, Groq) s automatickým prepínaním
+- [x] Nastaviteľné testy (6 typov otázok), režim skúšky, známky, história
+- [x] Vzorce cez KaTeX
 - [ ] Podpísanie appky (bez varovania Windows/macOS)

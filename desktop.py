@@ -68,15 +68,17 @@ def selftest() -> int:
 def _selftest() -> int:
     server, url = start_server()
     body = urllib.request.urlopen(url + "/").read().decode("utf-8")
-    js = urllib.request.urlopen(url + "/static/app.js").read().decode("utf-8")
+    js = urllib.request.urlopen(url + "/static/js/quiz.js").read().decode("utf-8")
+    katex = urllib.request.urlopen(url + "/static/vendor/katex/katex.min.js").read()
     req = urllib.request.Request(
         url + "/api/generate",
         data=json.dumps({"text": "Toto je testovacia veta o fotosyntéze v listoch. " * 3,
-                         "mode": "quiz", "count": 3}).encode(),
+                         "mode": "quiz", "count": 3, "save": False}).encode(),
         headers={"Content-Type": "application/json"},
     )
     quiz = json.loads(urllib.request.urlopen(req, timeout=60).read())
-    ok = "študijný parťák" in body and "renderQuiz" in js and len(quiz["questions"]) > 0
+    ok = ("Študijný parťák" in body and "const Quiz" in js and len(katex) > 100_000
+          and len(quiz["questions"]) > 0)
     server.should_exit = True
     print("SELFTEST", "OK" if ok else "FAIL", url)
     return 0 if ok else 1

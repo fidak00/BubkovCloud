@@ -110,8 +110,10 @@ jobs:
             a ako zálohu z [console.groq.com/keys](https://console.groq.com/keys) (Groq).
             Na prácu bez internetu nainštaluj [Ollamu](https://ollama.com/download) a stiahni model priamo v appke.
 
-            ### Čo je nové vo verzii 1.0.0
-            - zhrnutie, kartičky na učenie a test z PDF/TXT
-            - bezplatné AI: Google Gemini, Groq, lokálna AI cez Ollamu + voliteľne Claude
-            - automatické prepínanie pri limite alebo výpadku
-            - desktop appka pre Windows a macOS
+            ### Čo appka vie
+            - test podľa teba: ABC, viac správnych, pravda/nepravda, doplňovačka, výpočty, otvorené otázky
+            - režim učenie alebo skúška s časovým limitom, známka A–FX, zopakovanie chybných otázok
+            - kartičky (pojmy, vzorce, otázky) a zhrnutie až po ťahák so všetkými vzorcami
+            - vzorce sa zobrazujú ako skutočná matematika (aj offline)
+            - história testov s výsledkami
+            - bezplatné AI: Google Gemini, Groq, lokálna AI cez Ollamu + voliteľne Claude, automatické prepínanie

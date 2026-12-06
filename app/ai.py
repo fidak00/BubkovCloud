@@ -9,8 +9,9 @@ from __future__ import annotations
 
 import json
 import re
+import time
 
-from app import cloud, config, ollama
+from app import cloud, config, ollama, prompts
 
 MAX_CHARS = 200_000  # najviac, čo appka prijme
 
@@ -23,75 +24,38 @@ LABELS = {
 }
 AUTO_ORDER = ("gemini", "groq", "claude", "ollama")
 
-SYSTEM_PROMPT = (
-    "Si trpezlivý tútor, ktorý pomáha študentom pripraviť sa na skúšky. "
-    "Pracuješ VÝHRADNE s textom, ktorý dostaneš – nič si nevymýšľaj. "
-    "Odpovedaj v rovnakom jazyku, v akom je text (najčastejšie slovenčina). "
-    "Vždy vráť IBA platný JSON bez ďalšieho textu a bez markdownu."
-)
-
-PROMPTS = {
-    "summary": (
-        "Vytvor štruktúrované zhrnutie na učenie. Vráť JSON:\n"
-        '{{"title": str, "sections": [{{"heading": str, "points": [str]}}], '
-        '"key_terms": [{{"term": str, "definition": str}}]}}\n'
-        "Maximálne 8 sekcií, body stručné a vecné."
-    ),
-    "flashcards": (
-        "Vytvor presne {count} kartičiek na učenie (aktívne vybavovanie). "
-        "Pokry najdôležitejšie pojmy, definície, vzťahy a príklady. Vráť JSON:\n"
-        '{{"cards": [{{"front": str, "back": str}}]}}'
-    ),
-    "quiz": (
-        "Vytvor test s presne {count} otázkami, ako by mohli byť na skúške. "
-        "Každá má 4 možnosti a práve jednu správnu. Mix ľahkých aj ťažších. "
-        "Vráť JSON:\n"
-        '{{"questions": [{{"question": str, "options": [str, str, str, str], '
-        '"answer": int, "explanation": str}}]}}\n'
-        "answer je index správnej možnosti (0–3)."
-    ),
-}
+# spätná kompatibilita (staršie importy / testy)
+SYSTEM_PROMPT = prompts.SYSTEM_PROMPT
+SCHEMAS = prompts.SCHEMAS
 
 
-# JSON schémy – lokálny model cez ne dostane vynútený formát výstupu
-_STR = {"type": "string"}
-SCHEMAS = {
-    "summary": {
-        "type": "object",
-        "properties": {
-            "title": _STR,
-            "sections": {"type": "array", "items": {
-                "type": "object",
-                "properties": {"heading": _STR, "points": {"type": "array", "items": _STR}},
-                "required": ["heading", "points"]}},
-            "key_terms": {"type": "array", "items": {
-                "type": "object",
-                "properties": {"term": _STR, "definition": _STR},
-                "required": ["term", "definition"]}},
-        },
-        "required": ["title", "sections", "key_terms"],
-    },
-    "flashcards": {
-        "type": "object",
-        "properties": {"cards": {"type": "array", "items": {
-            "type": "object",
-            "properties": {"front": _STR, "back": _STR},
-            "required": ["front", "back"]}}},
-        "required": ["cards"],
-    },
-    "quiz": {
-        "type": "object",
-        "properties": {"questions": {"type": "array", "items": {
-            "type": "object",
-            "properties": {
-                "question": _STR,
-                "options": {"type": "array", "items": _STR, "minItems": 4, "maxItems": 4},
-                "answer": {"type": "integer", "minimum": 0, "maximum": 3},
-                "explanation": _STR},
-            "required": ["question", "options", "answer", "explanation"]}}},
-        "required": ["questions"],
-    },
-}
+# ---------------------------------------------------------------- circuit breaker
+# Poskytovateľ, ktorý zlyhal (limit, nepodporovaný región, výpadok), sa na chvíľu
+# presunie na koniec poradia – ďalšie požiadavky idú rovno k fungujúcemu.
+_down: dict[str, tuple[float, str]] = {}
+DOWN_SECONDS_LIMIT = 15 * 60
+DOWN_SECONDS_ERROR = 10 * 60
+
+
+def mark_down(provider: str, exc: Exception) -> None:
+    seconds = DOWN_SECONDS_LIMIT if isinstance(exc, cloud.RateLimited) else DOWN_SECONDS_ERROR
+    _down[provider] = (time.time() + seconds, str(exc))
+
+
+def mark_up(provider: str) -> None:
+    _down.pop(provider, None)
+
+
+def down_reason(provider: str) -> str | None:
+    entry = _down.get(provider)
+    if entry and entry[0] > time.time():
+        return entry[1]
+    _down.pop(provider, None)
+    return None
+
+
+def down_providers() -> dict[str, str]:
+    return {p: r for p in list(_down) if (r := down_reason(p))}
 
 
 def _available(provider: str) -> bool:
@@ -107,7 +71,9 @@ def chain() -> list[str]:
     choice = config.get("provider")
     if choice == "auto":
         found = [p for p in AUTO_ORDER if _available(p)]
-        return found or ["demo"]
+        healthy = [p for p in found if not down_reason(p)]
+        failing = [p for p in found if down_reason(p)]  # skúsia sa až nakoniec
+        return healthy + failing or ["demo"]
     if choice == "ollama":
         return ["ollama"]  # chýbajúci model → zrozumiteľná chyba pri generovaní
     if choice in config.KEY_PROVIDERS and not config.has_key(choice):
@@ -117,7 +83,7 @@ def chain() -> list[str]:
 
 def model_for(provider: str) -> str | None:
     return {
-        "gemini": cloud.GEMINI_MODELS[0],
+        "gemini": cloud.gemini_preferred_model(),
         "groq": cloud.GROQ_MODEL,
         "claude": config.get("claude_model"),
         "ollama": config.get("ollama_model"),
@@ -133,91 +99,64 @@ def is_demo_mode() -> bool:
     return active_provider()[0] == "demo"
 
 
-def _ask(provider: str, text: str, mode: str, count: int) -> tuple[str, str]:
-    """Zavolá jedného poskytovateľa, vráti (surová odpoveď, model)."""
-    material = text[: _limit_for(provider)]
-    task = PROMPTS[mode].format(count=count)
-    if provider == "ollama":
-        user = f"<material>\n{material}\n</material>\n\n{task}"
-        model = config.get("ollama_model")
-        return ollama.chat(model, SYSTEM_PROMPT, user, SCHEMAS[mode]), model
-    # cloud modelom pošleme aj schému v texte – pomáha dodržať formát
-    user = (f"<material>\n{material}\n</material>\n\n{task}\n\n"
-            f"JSON schéma odpovede:\n{json.dumps(SCHEMAS[mode], ensure_ascii=False)}")
-    if provider == "gemini":
-        return cloud.gemini(config.get_key("gemini"), SYSTEM_PROMPT, user)
-    if provider == "groq":
-        return cloud.groq(config.get_key("groq"), SYSTEM_PROMPT, user)
-    if provider == "claude":
-        return cloud.claude(config.get_key("claude"), config.get("claude_model"),
-                            SYSTEM_PROMPT, user)
-    raise ValueError(f"Neznámy poskytovateľ: {provider}")
-
-
-def _parse_json(raw: str) -> dict:
-    raw = raw.strip()
-    # odstráň prípadné ```json ... ```
-    raw = re.sub(r"^```(?:json)?\s*|\s*```$", "", raw)
-    try:
-        return json.loads(raw)
-    except json.JSONDecodeError:
-        match = re.search(r"\{.*\}", raw, re.DOTALL)
-        if match:
-            return json.loads(match.group(0))
-        raise ValueError("AI nevrátila platný JSON, skús to znova.")
-
-
-def _validate(mode: str, data: dict) -> dict:
-    if mode == "summary" and not isinstance(data.get("sections"), list):
-        raise ValueError("Neplatné zhrnutie od AI.")
-    if mode == "flashcards" and not isinstance(data.get("cards"), list):
-        raise ValueError("Neplatné kartičky od AI.")
-    if mode == "quiz":
-        qs = data.get("questions")
-        if not isinstance(qs, list):
-            raise ValueError("Neplatný test od AI.")
-        data["questions"] = [
-            q
-            for q in qs
-            if isinstance(q.get("options"), list)
-            and len(q["options"]) >= 2
-            and isinstance(q.get("answer"), int)
-            and 0 <= q["answer"] < len(q["options"])
-        ]
-    return data
-
-
-def _limit_for(provider: str) -> int:
+def limit_for(provider: str) -> int:
     return {"gemini": cloud.GEMINI_MAX_CHARS, "groq": cloud.GROQ_MAX_CHARS,
             "claude": cloud.CLAUDE_MAX_CHARS, "ollama": ollama.MAX_LOCAL_CHARS}.get(provider, MAX_CHARS)
 
 
-def generate(text: str, mode: str, count: int = 10) -> dict:
-    if mode not in PROMPTS:
+def ask(provider: str, system: str, user: str, schema: dict | None = None) -> tuple[str, str]:
+    """Zavolá jedného poskytovateľa, vráti (surová odpoveď, model)."""
+    if provider == "ollama":
+        model = config.get("ollama_model")
+        return ollama.chat(model, system, user, schema or {"type": "object"}), model
+    if provider == "gemini":
+        return cloud.gemini(config.get_key("gemini"), system, user)
+    if provider == "groq":
+        return cloud.groq(config.get_key("groq"), system, user)
+    if provider == "claude":
+        return cloud.claude(config.get_key("claude"), config.get("claude_model"), system, user)
+    raise ValueError(f"Neznámy poskytovateľ: {provider}")
+
+
+def _user_message(provider: str, text: str, mode: str, options: dict) -> str:
+    material = text[: limit_for(provider)]
+    task = prompts.build_task(mode, options)
+    if provider == "ollama":  # schému dostane lokálny model zvlášť (vynútený formát)
+        return f"<material>\n{material}\n</material>\n\n{task}"
+    return (f"<material>\n{material}\n</material>\n\n{task}\n\n"
+            f"JSON schéma odpovede:\n{json.dumps(prompts.SCHEMAS[mode], ensure_ascii=False)}")
+
+
+def generate(text: str, mode: str, count: int | None = None, options: dict | None = None) -> dict:
+    if mode not in prompts.SCHEMAS:
         raise ValueError(f"Neznámy režim: {mode}")
+    opts = prompts.parse_options(mode, options, count)
 
     errors: list[str] = []
     for provider in chain():
         if provider == "demo":
-            data, model = _demo(text[:MAX_CHARS], mode, count), None
+            data, model = prompts.validate(mode, _demo(text[:MAX_CHARS], mode, opts)), None
         else:
             try:
-                raw, model = _ask(provider, text, mode, count)
-                data = _validate(mode, _parse_json(raw))
-                if not any(data.get(k) for k in ("sections", "cards", "questions")):
+                raw, model = ask(provider, prompts.SYSTEM_PROMPT,
+                                 _user_message(provider, text, mode, opts), prompts.SCHEMAS[mode])
+                data = prompts.validate(mode, prompts.parse_json(raw))
+                if prompts.is_empty(mode, data):
                     raise ValueError("AI vrátila prázdny výsledok")
             except ValueError as exc:
                 errors.append(f"{LABELS[provider]}: {exc}")
+                mark_down(provider, exc)
                 continue
-        data = _validate(mode, data)
+            mark_up(provider)
         data.update(
             mode=mode,
+            options=opts,
             provider=provider,
             provider_label=LABELS[provider],
             model=model,
             demo=provider == "demo",
             fallback_errors=errors,  # kto zlyhal predtým (pre info v appke)
-            truncated=len(text) > _limit_for(provider),
+            truncated=len(text) > limit_for(provider),
         )
         return data
 
@@ -230,54 +169,52 @@ def _sentences(text: str) -> list[str]:
     return [p.strip() for p in parts if len(p.strip()) > 30]
 
 
-def _demo(text: str, mode: str, count: int) -> dict:
-    """Jednoduché výstupy bez AI – aby appka fungovala aj bez API kľúča."""
+def _demo(text: str, mode: str, o: dict) -> dict:
+    """Jednoduché výstupy bez AI – aby appka fungovala aj bez kľúča."""
     sents = _sentences(text) or [text[:200]]
+    count = o.get("count", 10)
 
     if mode == "summary":
         return {
             "title": "Zhrnutie (demo režim – bez AI)",
             "sections": [
-                {"heading": f"Časť {i + 1}", "points": sents[i * 3 : i * 3 + 3]}
+                {"heading": f"Časť {i + 1}", "points": sents[i * 3: i * 3 + 3]}
                 for i in range(min(4, (len(sents) + 2) // 3))
             ],
             "key_terms": [],
+            "formulas": [],
         }
 
     if mode == "flashcards":
         cards = []
         for s in sents[:count]:
             words = s.split()
-            cards.append(
-                {"front": " ".join(words[: len(words) // 2]) + " …?",
-                 "back": s}
-            )
+            cards.append({"front": " ".join(words[: len(words) // 2]) + " …?", "back": s})
         return {"cards": cards}
 
     # doplňovačka: v každej vete skryjeme najdlhšie slovo
-    vocab = sorted(
-        {w.strip(".,;:!?()\"'") for w in text.split() if len(w) > 6},
-        key=len,
-        reverse=True,
-    )
+    vocab = sorted({w.strip(".,;:!?()\"'") for w in text.split() if len(w) > 6},
+                   key=len, reverse=True)
     questions = []
     for i, s in enumerate(sents[:count]):
         words = [w.strip(".,;:!?()\"'") for w in s.split()]
         target = max(words, key=len)
-        distractors = [w for w in vocab if w.lower() != target.lower()][i : i + 3]
+        blanked = s.replace(target, "___", 1)
+        if "fill" in o.get("types", []) and i % 2:
+            questions.append({"type": "fill", "question": blanked, "accepted": [target],
+                              "explanation": f"Celá veta: {s}"})
+            continue
+        distractors = [w for w in vocab if w.lower() != target.lower()][i: i + 3]
         while len(distractors) < 3:
             distractors.append(f"(možnosť {len(distractors) + 1})")
         pos = i % 4
         options = distractors[:]
         options.insert(pos, target)
-        questions.append(
-            {
-                "question": "Doplň chýbajúce slovo: "
-                + s.replace(target, "_____", 1),
-                "options": options,
-                "answer": pos,
-                "explanation": f"Celá veta: {s} (demo režim – pre skutočné "
-                "otázky nastav ANTHROPIC_API_KEY)",
-            }
-        )
+        questions.append({
+            "type": "single",
+            "question": "Doplň chýbajúce slovo: " + blanked,
+            "options": options,
+            "correct": [pos],
+            "explanation": f"Celá veta: {s} (demo režim – pre skutočné otázky zapni AI v ⚙️)",
+        })
     return {"questions": questions}

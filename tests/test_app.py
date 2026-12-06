@@ -4,7 +4,7 @@ import pytest
 from fastapi.testclient import TestClient
 from pypdf import PdfWriter
 
-from app.ai import _parse_json, _validate
+from app.prompts import parse_json as _parse_json, validate as _validate
 from app.main import app
 
 SAMPLE = (
@@ -28,18 +28,20 @@ def client(monkeypatch, tmp_path):
     # Ollama „nebeží“ (aj keby u vývojára náhodou bežala)
     monkeypatch.setattr(oll, "OLLAMA_URL", "http://127.0.0.1:9")
     oll.invalidate_cache()
+    import app.ai as ai_mod
+    ai_mod._down.clear()  # circuit breaker je stav modulu
     return TestClient(app)
 
 
 def test_health(client):
     assert client.get("/api/health").json() == {
-        "ok": True, "version": "1.0.0", "demo_mode": True, "provider": "demo", "model": None}
+        "ok": True, "version": "1.1.0", "demo_mode": True, "provider": "demo", "model": None}
 
 
 def test_index(client):
     r = client.get("/")
     assert r.status_code == 200
-    assert "študijný parťák" in r.text
+    assert "Študijný parťák" in r.text
 
 
 @pytest.mark.parametrize("mode,key", [("summary", "sections"), ("flashcards", "cards"), ("quiz", "questions")])
@@ -55,8 +57,8 @@ def test_quiz_answers_are_valid(client):
     data = client.post("/api/generate", json={"text": SAMPLE, "mode": "quiz", "count": 5}).json()
     for q in data["questions"]:
         assert len(q["options"]) == 4
-        assert 0 <= q["answer"] < 4
-        assert "_____" in q["question"]
+        assert len(q["correct"]) == 1 and 0 <= q["correct"][0] < 4
+        assert "___" in q["question"]
 
 
 def test_generate_rejects_short_text(client):
@@ -252,13 +254,30 @@ def fake_cloud(monkeypatch):
     """Falošné Gemini a Groq API. Správanie sa nastaví cez slovník `mode`."""
     import app.cloud as cl
 
-    state = {"gemini": "ok", "gemini_flash": "ok", "groq": "ok", "calls": []}
+    state = {"gemini": "ok", "gemini_flash": "ok", "groq": "ok", "calls": [],
+             "groq_reply": None, "gemini_reply": None}
+    cl._gemini_cache.clear()
 
     def handler(request: httpx.Request) -> httpx.Response:
-        body = json.loads(request.content)
+        body = json.loads(request.content) if request.content else None
         host = request.url.host
         state["calls"].append((host, request.url.path, body, dict(request.headers)))
+        if host == "generativelanguage.googleapis.com" and request.method == "GET":
+            if state["gemini"] == "badkey":
+                return httpx.Response(400, json={"error": {"code": 400, "status": "INVALID_ARGUMENT",
+                                                           "message": "API key not valid. Please pass a valid API key."}})
+            if state["gemini"] == "location":
+                return httpx.Response(400, json={"error": {"status": "FAILED_PRECONDITION",
+                                                           "message": "User location is not supported for the API use."}})
+            names = ["gemini-3.1-pro-preview", "gemini-3.6-flash", "gemini-3.8-flash",
+                     "gemini-3.8-flash-image", "gemini-3.5-flash-lite", "gemini-embedding-001"]
+            return httpx.Response(200, json={"models": [
+                {"name": f"models/{n}", "supportedGenerationMethods":
+                 ["embedContent"] if "embedding" in n else ["generateContent"]} for n in names]})
         if host == "generativelanguage.googleapis.com":
+            if state["gemini_reply"] is not None:
+                return httpx.Response(200, json={"candidates": [{"content": {"parts": [
+                    {"text": state["gemini_reply"]}]}}]})
             if "gemini-3.8-flash:" in request.url.path and state["gemini_flash"] == "limit":
                 return httpx.Response(429, json={"error": {"message": "quota"}})
             if state["gemini"] == "limit":
@@ -270,6 +289,12 @@ def fake_cloud(monkeypatch):
         if host == "api.groq.com":
             if state["groq"] == "limit":
                 return httpx.Response(429, json={"error": {"message": "rate limit"}})
+            if state["groq"] == "failed_generation":
+                return httpx.Response(400, json={"error": {
+                    "message": "Failed to validate JSON", "code": "json_validate_failed",
+                    "failed_generation": state["groq_reply"]}})
+            if state["groq_reply"] is not None:
+                return httpx.Response(200, json={"choices": [{"message": {"content": state["groq_reply"]}}]})
             return httpx.Response(200, json={"choices": [{"message": {"content": QUIZ_JSON}}]})
         return httpx.Response(404)
 
@@ -285,16 +310,18 @@ def test_gemini_is_first_in_auto(client, fake_cloud, monkeypatch):
     data = client.post("/api/generate", json={"text": SAMPLE, "mode": "quiz"}).json()
     assert (data["provider"], data["model"]) == ("gemini", "gemini-3.8-flash")
     assert data["fallback_errors"] == []
-    host, path, body, headers = fake_cloud["calls"][0]
+    assert fake_cloud["calls"][0][1] == "/v1beta/models"  # najprv zistí dostupné modely
+    host, path, body, headers = fake_cloud["calls"][1]
+    assert path == "/v1beta/models/gemini-3.8-flash:generateContent"
     assert headers["x-goog-api-key"] == "AIza-test"
     assert body["generationConfig"]["responseMimeType"] == "application/json"
 
 
-def test_gemini_falls_back_to_flash_lite(client, fake_cloud, monkeypatch):
+def test_gemini_falls_back_to_next_model_on_limit(client, fake_cloud, monkeypatch):
     monkeypatch.setenv("GEMINI_API_KEY", "AIza-test")
-    fake_cloud["gemini_flash"] = "limit"
+    fake_cloud["gemini_flash"] = "limit"  # gemini-3.8-flash minul denný limit
     data = client.post("/api/generate", json={"text": SAMPLE, "mode": "quiz"}).json()
-    assert (data["provider"], data["model"]) == ("gemini", "gemini-3.5-flash-lite")
+    assert (data["provider"], data["model"]) == ("gemini", "gemini-3.6-flash")
 
 
 def test_falls_back_to_groq_when_gemini_limit(client, fake_cloud, monkeypatch):
@@ -354,3 +381,192 @@ def test_claude_uses_selected_model(client, monkeypatch):
     data = client.post("/api/generate", json={"text": SAMPLE, "mode": "quiz"}).json()
     assert data["provider"] == "claude"
     assert seen == {"key": "sk-ant-test-123456", "model": "claude-haiku-5-5"}
+
+
+
+# ------------------------------------------------------------ Gemini: modely a chyby
+def test_gemini_discovers_best_models(client, fake_cloud, monkeypatch):
+    import app.cloud as cl
+
+    models = cl.gemini_models("AIza-test")
+    assert models == ["gemini-3.8-flash", "gemini-3.6-flash", "gemini-3.5-flash-lite"]
+
+
+def test_gemini_location_error_is_explained(client, fake_cloud, monkeypatch):
+    monkeypatch.setenv("GEMINI_API_KEY", "AIza-test")
+    monkeypatch.setenv("GROQ_API_KEY", "gsk_test")
+    fake_cloud["gemini"] = "location"
+    data = client.post("/api/generate", json={"text": SAMPLE, "mode": "quiz"}).json()
+    assert data["provider"] == "groq"
+    assert "krajine" in data["fallback_errors"][0]
+
+
+def test_key_test_endpoint(client, fake_cloud, monkeypatch):
+    assert client.post("/api/settings/test", json={"provider": "gemini"}).json()["ok"] is False
+    monkeypatch.setenv("GEMINI_API_KEY", "AIza-test")
+    fake_cloud["gemini_reply"] = '{"ok": true}'
+    r = client.post("/api/settings/test", json={"provider": "gemini"}).json()
+    assert r["ok"] is True and r["model"] == "gemini-3.8-flash"
+    assert r["models"][0] == "gemini-3.8-flash"
+    fake_cloud["gemini"] = "badkey"
+    r = client.post("/api/settings/test", json={"provider": "gemini"}).json()
+    assert r["ok"] is False and "neplatný" in r["error"]
+
+
+# ------------------------------------------------------------ LaTeX / vzorce
+def test_latex_with_single_backslashes_is_repaired():
+    from app.prompts import parse_json
+
+    # model NEzdvojil spätné lomky: "\f" by bol form-feed, "\t" tabulátor, "\n" nový riadok…
+    raw = r'{"q": "Kinetická energia $E_k = \frac{1}{2} m v^2$, uhol $\theta$, $\nu$, $\sqrt{2}$, 10\,\%", "n": "a\nb"}'
+    data = parse_json(raw)
+    assert r"\frac{1}{2}" in data["q"] and r"\theta" in data["q"] and r"\nu" in data["q"]
+    assert r"\sqrt{2}" in data["q"] and r"\," in data["q"]
+    assert data["n"] == "a\nb"  # skutočný nový riadok ostal
+
+
+def test_correct_latex_is_untouched():
+    from app.prompts import parse_json
+
+    good = json.dumps({"q": r"$\frac{a}{b}$ a \theta", "n": "riadok1\nriadok2"})
+    assert parse_json(good) == json.loads(good)
+
+
+def test_groq_failed_generation_is_recovered(client, fake_cloud, monkeypatch):
+    monkeypatch.setenv("GROQ_API_KEY", "gsk_test")
+    fake_cloud["groq"] = "failed_generation"
+    fake_cloud["groq_reply"] = (
+        r'{"questions": [{"type": "numeric", "question": "Teleso $m = 2\,kg$ zrýchľuje '
+        r'$a = 3\,\mathrm{m/s^2}$. Aká je sila?", "answer_value": 6, "unit": "N", '
+        r'"explanation": "$F = m \cdot a$"}]}')
+    data = client.post("/api/generate", json={"text": SAMPLE, "mode": "quiz",
+                                               "options": {"types": ["numeric"]}}).json()
+    q = data["questions"][0]
+    assert q["type"] == "numeric" and q["answer_value"] == 6.0 and q["unit"] == "N"
+    assert r"\cdot" in q["explanation"]
+
+
+# ------------------------------------------------------------ typy otázok a nastavenia
+def test_all_question_types_are_normalized():
+    from app.prompts import validate
+
+    data = validate("quiz", {"questions": [
+        {"type": "single", "question": "A?", "options": ["a", "b", "c"], "correct": [1], "explanation": "x"},
+        {"type": "single", "question": "Viac?", "options": ["a", "b", "c"], "correct": [0, 2]},
+        {"type": "multi", "question": "M?", "options": ["a", "b", "c", "d"], "correct": [3, 0, 0]},
+        {"type": "truefalse", "question": "Zem je guľatá.", "correct": True},
+        {"type": "truefalse", "question": "T?", "correct": "nepravda"},
+        {"type": "fill", "question": "Sila sa meria v ___.", "accepted": "newtonoch"},
+        {"type": "numeric", "question": "Koľko?", "answer_value": "9,81 m/s²", "unit": "m/s^2"},
+        {"type": "open", "question": "Vysvetli.", "model_answer": "Preto."},
+        {"type": "single", "question": "Zlý index", "options": ["a", "b"], "correct": [7]},
+        {"type": "numeric", "question": "Bez čísla", "answer_value": "neviem"},
+        {"question": "", "options": ["a", "b"], "correct": [0]},
+        {"question": "Starý formát", "options": ["a", "b"], "answer": 1},
+    ]})
+    qs = data["questions"]
+    assert [q["type"] for q in qs] == ["single", "multi", "multi", "truefalse", "truefalse",
+                                       "fill", "numeric", "open", "single"]
+    assert qs[2]["correct"] == [0, 3]
+    assert qs[3]["correct"] == [0] and qs[4]["correct"] == [1]
+    assert qs[5]["accepted"] == ["newtonoch"]
+    assert qs[6]["answer_value"] == 9.81 and qs[6]["tolerance"] == 0.02
+    assert qs[8]["correct"] == [1]
+
+
+def test_options_are_clamped_and_reach_the_prompt(client, fake_cloud, monkeypatch):
+    monkeypatch.setenv("GROQ_API_KEY", "gsk_test")
+    data = client.post("/api/generate", json={"text": SAMPLE, "mode": "quiz", "options": {
+        "types": ["numeric", "truefalse", "hack"], "count": 999, "difficulty": "hard",
+        "choices": 5, "focus": "Calvinov cyklus"}}).json()
+    assert data["options"] == {"types": ["numeric", "truefalse"], "count": 40, "difficulty": "hard",
+                               "choices": 5, "focus": "Calvinov cyklus"}
+    prompt = fake_cloud["calls"][0][2]["messages"][1]["content"]
+    assert "presne 40 otázkami" in prompt and "Calvinov cyklus" in prompt
+    assert "numeric" in prompt and "truefalse" in prompt and "ťažká" in prompt
+
+
+def test_summary_and_card_options(client, fake_cloud, monkeypatch):
+    monkeypatch.setenv("GROQ_API_KEY", "gsk_test")
+    fake_cloud["groq_reply"] = json.dumps({"title": "T", "sections": [{"heading": "H", "points": ["p"]}],
+                                           "key_terms": [], "formulas": [{"name": "Sila", "formula": "$F = ma$", "meaning": "m"}]})
+    data = client.post("/api/generate", json={"text": SAMPLE, "mode": "summary",
+                                               "options": {"length": "cheatsheet"}}).json()
+    assert data["formulas"][0]["formula"] == "F = ma"
+    assert "ťahák" in fake_cloud["calls"][-1][2]["messages"][1]["content"]
+    fake_cloud["groq_reply"] = json.dumps({"cards": [{"front": "F?", "back": "$F=ma$"}]})
+    data = client.post("/api/generate", json={"text": SAMPLE, "mode": "flashcards",
+                                               "options": {"kind": "formulas", "count": 2}}).json()
+    assert data["options"]["count"] == 5  # minimum
+    assert "vzorce" in fake_cloud["calls"][-1][2]["messages"][1]["content"]
+
+
+# ------------------------------------------------------------ knižnica
+def test_library_saves_lists_and_records_attempts(client):
+    data = client.post("/api/generate", json={"text": SAMPLE, "mode": "quiz",
+                                               "source_name": "Fyzika - kapitola 2.pdf"}).json()
+    item_id = data["id"]
+    items = client.get("/api/library").json()
+    assert items[0]["id"] == item_id and items[0]["title"] == "Fyzika - kapitola 2"
+    assert items[0]["mode"] == "quiz" and items[0]["attempts"] == 0
+
+    full = client.get(f"/api/library/{item_id}").json()
+    assert full["text"] == SAMPLE and full["result"]["questions"]
+
+    s = client.post(f"/api/library/{item_id}/attempt", json={"score": 3, "total": 4, "seconds": 90}).json()
+    assert s["best_percent"] == 75 and s["attempts"] == 1
+    client.post(f"/api/library/{item_id}/attempt", json={"score": 1, "total": 4})
+    s = client.get("/api/library").json()[0]
+    assert s["best_percent"] == 75 and s["last_percent"] == 25
+
+    assert client.patch(f"/api/library/{item_id}", json={"title": "Fyzika – Newton"}).json()["title"] == "Fyzika – Newton"
+    assert client.delete(f"/api/library/{item_id}").json() == {"ok": True}
+    assert client.get("/api/library").json() == []
+
+
+def test_library_rejects_bad_ids(client):
+    assert client.get("/api/library/../../etc/passwd").status_code == 404
+    assert client.get("/api/library/abc").status_code == 404
+    assert client.delete("/api/library/" + "0" * 32).status_code == 404
+
+
+def test_generate_without_saving(client):
+    data = client.post("/api/generate", json={"text": SAMPLE, "mode": "quiz", "save": False}).json()
+    assert "id" not in data
+    assert client.get("/api/library").json() == []
+
+
+
+# ------------------------------------------------------------ circuit breaker a názvy
+def test_failing_provider_is_skipped_next_time(client, fake_cloud, monkeypatch):
+    monkeypatch.setenv("GEMINI_API_KEY", "AIza-test")
+    monkeypatch.setenv("GROQ_API_KEY", "gsk_test")
+    fake_cloud["gemini"] = "location"
+    first = client.post("/api/generate", json={"text": SAMPLE, "mode": "quiz"}).json()
+    assert first["provider"] == "groq"
+    s = client.get("/api/settings").json()
+    assert s["chain"] == ["groq", "gemini"] and s["active_provider"] == "groq"
+    assert "krajine" in s["down"]["gemini"]
+    calls_before = len(fake_cloud["calls"])
+    second = client.post("/api/generate", json={"text": SAMPLE, "mode": "quiz"}).json()
+    assert second["provider"] == "groq" and second["fallback_errors"] == []
+    assert all(c[0] == "api.groq.com" for c in fake_cloud["calls"][calls_before:])
+
+
+def test_successful_key_test_restores_provider(client, fake_cloud, monkeypatch):
+    import app.ai as ai_mod
+
+    monkeypatch.setenv("GEMINI_API_KEY", "AIza-test")
+    ai_mod.mark_down("gemini", ValueError("výpadok"))
+    assert client.get("/api/settings").json()["down"] == {"gemini": "výpadok"}
+    fake_cloud["gemini_reply"] = '{"ok": true}'
+    assert client.post("/api/settings/test", json={"provider": "gemini"}).json()["ok"] is True
+    assert client.get("/api/settings").json()["down"] == {}
+
+
+def test_ai_title_is_used_in_library(client, fake_cloud, monkeypatch):
+    monkeypatch.setenv("GROQ_API_KEY", "gsk_test")
+    fake_cloud["groq_reply"] = json.dumps({"title": "Newtonove zákony", "questions": json.loads(QUIZ_JSON)["questions"]})
+    data = client.post("/api/generate", json={"text": SAMPLE, "mode": "quiz"}).json()
+    assert data["library_title"] == "Newtonove zákony"
+    assert client.get("/api/library").json()[0]["title"] == "Newtonove zákony"

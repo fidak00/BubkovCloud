@@ -24,8 +24,11 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 from pypdf import PdfReader
 
-from app import __version__, cloud, config, ollama
-from app.ai import LABELS, MAX_CHARS, active_provider, chain, generate
+import time
+
+from app import __version__, cloud, config, library, ollama
+from app.ai import (LABELS, MAX_CHARS, active_provider, ask, chain, down_providers, generate,
+                    mark_down, mark_up)
 
 STATIC_DIR = Path(__file__).parent / "static"
 
@@ -36,7 +39,10 @@ app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
 class GenerateRequest(BaseModel):
     text: str = Field(min_length=50, description="Text z prednášky / skrípt")
     mode: str = Field(pattern="^(summary|flashcards|quiz)$")
-    count: int = Field(default=10, ge=3, le=30)
+    count: int | None = Field(default=None, ge=1, le=100)  # staršie API
+    options: dict = Field(default_factory=dict)
+    source_name: str | None = Field(default=None, max_length=200)
+    save: bool = True
 
 
 @app.get("/")
@@ -77,6 +83,7 @@ def get_settings(fresh: bool = False) -> dict:
         "active_label": LABELS[provider],
         "active_model": model,
         "chain": chain(),
+        "down": down_providers(),
         "keys": {
             p: {"set": config.has_key(p), "masked": config.masked_key(p)}
             for p in config.KEY_PROVIDERS
@@ -171,6 +178,82 @@ async def extract(file: UploadFile = File(...)) -> dict:
 @app.post("/api/generate")
 def generate_endpoint(req: GenerateRequest) -> dict:
     try:
-        return generate(req.text, req.mode, req.count)
+        result = generate(req.text, req.mode, req.count, req.options)
     except ValueError as exc:
         raise HTTPException(502, str(exc)) from exc
+    if req.save:
+        try:
+            result["id"] = library.save(result, req.text, req.source_name)
+            result["library_title"] = library.make_title(result, req.source_name, req.text)
+        except OSError:
+            result["id"] = None  # história je bonus – nepodarené uloženie nezhodí výsledok
+    return result
+
+
+# ---------------------------------------------------------------- test kľúča
+class TestKeyRequest(BaseModel):
+    provider: str = Field(pattern="^(gemini|groq|claude|ollama)$")
+
+
+@app.post("/api/settings/test")
+def test_provider(req: TestKeyRequest) -> dict:
+    """Krátka skúšobná požiadavka – overí kľúč a vráti presnú chybu."""
+    p = req.provider
+    if p in config.KEY_PROVIDERS and not config.has_key(p):
+        return {"ok": False, "error": "kľúč nie je nastavený"}
+    start = time.monotonic()
+    extra: dict = {}
+    try:
+        if p == "gemini":
+            extra["models"] = cloud.gemini_models(config.get_key("gemini"), refresh=True)
+        raw, model = ask(p, "Odpovedz iba platným JSON.", 'Vráť presne {"ok": true}',
+                         {"type": "object", "properties": {"ok": {"type": "boolean"}}})
+    except ValueError as exc:
+        mark_down(p, exc)
+        return {"ok": False, "error": str(exc), **extra}
+    mark_up(p)
+    return {"ok": True, "model": model, "ms": round((time.monotonic() - start) * 1000), **extra}
+
+
+# ---------------------------------------------------------------- knižnica
+def _lib_call(fn, *args):
+    try:
+        return fn(*args)
+    except KeyError as exc:
+        raise HTTPException(404, "Záznam neexistuje") from exc
+
+
+@app.get("/api/library")
+def library_list() -> list[dict]:
+    return library.list_all()
+
+
+@app.get("/api/library/{item_id}")
+def library_get(item_id: str) -> dict:
+    return _lib_call(library.get, item_id)
+
+
+@app.delete("/api/library/{item_id}")
+def library_delete(item_id: str) -> dict:
+    _lib_call(library.delete, item_id)
+    return {"ok": True}
+
+
+class AttemptRequest(BaseModel):
+    score: float = Field(ge=0)
+    total: int = Field(ge=1, le=1000)
+    seconds: int | None = Field(default=None, ge=0)
+
+
+@app.post("/api/library/{item_id}/attempt")
+def library_attempt(item_id: str, req: AttemptRequest) -> dict:
+    return _lib_call(library.add_attempt, item_id, min(req.score, req.total), req.total, req.seconds)
+
+
+class RenameRequest(BaseModel):
+    title: str = Field(min_length=1, max_length=80)
+
+
+@app.patch("/api/library/{item_id}")
+def library_rename(item_id: str, req: RenameRequest) -> dict:
+    return _lib_call(library.rename, item_id, req.title)

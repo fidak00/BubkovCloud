@@ -7,14 +7,20 @@ Každá funkcia vráti (surový_text_odpovede, použitý_model) alebo vyhodí:
 
 from __future__ import annotations
 
+import hashlib
 import os
+import re
+import time
 
 import httpx
 
-GEMINI_URL = "https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
-# najprv najlepší Flash; keď sa minie jeho denný limit, Flash-Lite (vyšší limit)
-GEMINI_MODELS = os.getenv("GEMINI_MODELS", "gemini-3.8-flash,gemini-3.5-flash-lite").split(",")
+GEMINI_BASE = "https://generativelanguage.googleapis.com/v1beta"
+GEMINI_URL = GEMINI_BASE + "/models/{model}:generateContent"
+# záloha, keby sa nepodarilo zistiť zoznam modelov: najlepší Flash, potom Flash-Lite
+GEMINI_MODELS = [m.strip() for m in os.getenv(
+    "GEMINI_MODELS", "gemini-3.8-flash,gemini-3.5-flash-lite,gemini-flash-latest").split(",") if m.strip()]
 GEMINI_MAX_CHARS = 200_000
+_gemini_cache: dict[str, tuple[float, list[str]]] = {}
 
 GROQ_URL = "https://api.groq.com/openai/v1/chat/completions"
 GROQ_MODEL = os.getenv("GROQ_MODEL", "openai/gpt-oss-120b")
@@ -59,6 +65,83 @@ def _check(r: httpx.Response) -> None:
 
 
 # ---------------------------------------------------------------- Gemini
+_SKIP = ("image", "tts", "audio", "live", "embedding", "native", "computer", "robotics",
+         "learnlm", "gemma", "aqa", "veo", "imagen", "nano", "exp-")
+
+
+def _gemini_rank(name: str) -> tuple | None:
+    """Poradie modelov: najnovší stabilný Flash > Flash-Lite; ostatné vynechá."""
+    if not name.startswith("gemini") or any(k in name for k in _SKIP):
+        return None
+    m = re.match(r"gemini-(\d+(?:\.\d+)?)-(flash(?:-lite)?)(.*)$", name)
+    if m:
+        version, family, rest = float(m.group(1)), m.group(2), m.group(3)
+        if rest and not re.fullmatch(r"-(preview|latest|\d{3})(-[\w-]+)?", rest):
+            return None
+        stable = 0 if "preview" in rest else 1
+        return (1 if family == "flash" else 0, stable, version)
+    if name == "gemini-flash-latest":
+        return (1, 1, 0.0)
+    if name == "gemini-flash-lite-latest":
+        return (0, 1, 0.0)
+    return None
+
+
+def _gemini_error(r: httpx.Response) -> Exception:
+    msg = _error_message(r)
+    low = msg.lower()
+    if r.status_code == 429:
+        return RateLimited("minul sa bezplatný limit (skús neskôr alebo zajtra)")
+    if "location" in low and "not supported" in low:
+        return ValueError("Gemini API nie je v tvojej krajine dostupné zadarmo – použi Groq "
+                          "alebo v Google AI Studio zapni fakturáciu")
+    if "api key not valid" in low or "api_key_invalid" in low or "api key expired" in low:
+        return ValueError("neplatný API kľúč – skopíruj ho znova z aistudio.google.com/apikey")
+    if "has not been used" in low or "is disabled" in low or "service_disabled" in low:
+        return ValueError("v Google projekte nie je zapnuté Generative Language API – vytvor kľúč "
+                          "priamo v aistudio.google.com/apikey (nový projekt)")
+    if r.status_code in (401, 403):
+        return ValueError(f"prístup zamietnutý: {msg}")
+    return ValueError(msg)
+
+
+def gemini_models(key: str, refresh: bool = False) -> list[str]:
+    """Zistí, ktoré Gemini modely má kľúč k dispozícii (zoradené od najlepšieho)."""
+    cache_key = hashlib.sha256(key.encode()).hexdigest()
+    cached = _gemini_cache.get(cache_key)
+    if cached and not refresh and time.time() - cached[0] < 6 * 3600:
+        return cached[1]
+    try:
+        with _client(20.0) as c:
+            r = c.get(GEMINI_BASE + "/models", params={"pageSize": 200},
+                      headers={"x-goog-api-key": key})
+    except httpx.HTTPError:
+        return GEMINI_MODELS  # bez internetu / chyba siete → skúsime predvolené
+    if r.status_code != 200:
+        raise _gemini_error(r)
+    ranked = []
+    for m in r.json().get("models", []):
+        name = m.get("name", "").removeprefix("models/")
+        if "generateContent" not in m.get("supportedGenerationMethods", ["generateContent"]):
+            continue
+        rank = _gemini_rank(name)
+        if rank:
+            ranked.append((rank, name))
+    ranked.sort(reverse=True)
+    best_flash = [n for rk, n in ranked if rk[0] == 1][:2]
+    best_lite = [n for rk, n in ranked if rk[0] == 0][:2]
+    models = best_flash + best_lite or GEMINI_MODELS
+    _gemini_cache[cache_key] = (time.time(), models)
+    return models
+
+
+def gemini_preferred_model() -> str:
+    for _, models in _gemini_cache.values():
+        if models:
+            return models[0]
+    return GEMINI_MODELS[0]
+
+
 def gemini(key: str, system: str, user: str) -> tuple[str, str]:
     payload = {
         "systemInstruction": {"parts": [{"text": system}]},
@@ -67,24 +150,25 @@ def gemini(key: str, system: str, user: str) -> tuple[str, str]:
     }
     last_error: Exception | None = None
     with _client() as c:
-        for model in GEMINI_MODELS:
-            model = model.strip()
+        for model in gemini_models(key):
             try:
                 r = c.post(GEMINI_URL.format(model=model), json=payload,
                            headers={"x-goog-api-key": key})
             except httpx.HTTPError as exc:
                 raise ValueError(f"nedostupný (internet?): {exc}") from exc
-            if r.status_code in (429, 404):  # limit / model neexistuje → ďalší model
-                last_error = RateLimited(
-                    "minul sa bezplatný denný limit" if r.status_code == 429
-                    else f"model {model} nie je dostupný")
+            if r.status_code in (429, 404, 503):  # limit / model neexistuje / preťaženie → ďalší
+                last_error = (_gemini_error(r) if r.status_code == 429
+                              else RateLimited(f"model {model} nie je dostupný"))
                 continue
-            _check(r)
+            if r.status_code != 200:
+                raise _gemini_error(r)
             data = r.json()
             try:
                 parts = data["candidates"][0]["content"]["parts"]
             except (KeyError, IndexError) as exc:
-                reason = data.get("promptFeedback", {}).get("blockReason") or "prázdna odpoveď"
+                reason = (data.get("promptFeedback", {}).get("blockReason")
+                          or (data.get("candidates") or [{}])[0].get("finishReason")
+                          or "prázdna odpoveď")
                 raise ValueError(f"odpoveď zablokovaná ({reason})") from exc
             text = "".join(p.get("text", "") for p in parts if not p.get("thought"))
             return text, model
@@ -113,6 +197,13 @@ def groq(key: str, system: str, user: str) -> tuple[str, str]:
                 r = c.post(GROQ_URL, json=payload, headers=headers)
             if r.status_code == 413:
                 raise RateLimited("text je na bezplatný limit príliš dlhý")
+            if r.status_code == 400:
+                # JSON režim odmietol odpoveď (často LaTeX so spätnými lomkami) –
+                # Groq ju vráti vo „failed_generation“, opravíme ju sami
+                err = r.json().get("error", {}) if r.headers.get("content-type", "").startswith(
+                    "application/json") else {}
+                if isinstance(err, dict) and err.get("failed_generation"):
+                    return err["failed_generation"], GROQ_MODEL
             _check(r)
             return r.json()["choices"][0]["message"]["content"], GROQ_MODEL
     except httpx.HTTPError as exc:
