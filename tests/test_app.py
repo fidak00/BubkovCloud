@@ -21,7 +21,8 @@ def client(monkeypatch, tmp_path):
     import app.config as cfg
     import app.ollama as oll
 
-    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)  # demo režim
+    for env in ("ANTHROPIC_API_KEY", "GEMINI_API_KEY", "GROQ_API_KEY"):
+        monkeypatch.delenv(env, raising=False)  # žiadne kľúče → demo režim
     monkeypatch.setattr(cfg, "CONFIG_DIR", tmp_path)        # nepíš do skutočného ~
     monkeypatch.setattr(cfg, "CONFIG_FILE", tmp_path / "config.json")
     # Ollama „nebeží“ (aj keby u vývojára náhodou bežala)
@@ -104,19 +105,37 @@ def test_validate_drops_broken_questions():
 
 
 def test_settings_save_and_remove(client, tmp_path):
-    assert client.get("/api/settings").json()["has_key"] is False
-    assert client.post("/api/settings", json={"api_key": "zlykluc"}).status_code == 400
+    s = client.get("/api/settings").json()
+    assert s["keys"]["claude"]["set"] is False
+    assert client.post("/api/settings", json={"keys": {"claude": "zlykluc"}}).status_code == 400
+    assert client.post("/api/settings", json={"keys": {"groq": "zly"}}).status_code == 400
+    assert client.post("/api/settings", json={"keys": {"gemini": "AIza s medzerou"}}).status_code == 400
 
-    r = client.post("/api/settings", json={"api_key": "sk-ant-test-1234567890"})
-    assert r.json()["has_key"] is True
-    assert r.json()["key"] == "sk-ant-…7890"
-    assert r.json()["active_provider"] == "claude"  # auto: Ollama nebeží → Claude
+    r = client.post("/api/settings", json={"keys": {"claude": "sk-ant-test-1234567890"}})
+    assert r.json()["keys"]["claude"] == {"set": True, "masked": "sk-ant…7890"}
     assert "sk-ant-test-1234567890" in (tmp_path / "config.json").read_text()
-    assert client.get("/api/health").json()["demo_mode"] is False
+    assert r.json()["active_provider"] == "claude"
 
-    r = client.post("/api/settings", json={"api_key": ""})
-    assert r.json()["has_key"] is False
-    assert "anthropic_api_key" not in (tmp_path / "config.json").read_text()
+    r = client.post("/api/settings", json={"keys": {"claude": ""}})
+    assert r.json()["keys"]["claude"]["set"] is False
+    assert "sk-ant" not in (tmp_path / "config.json").read_text()
+
+
+def test_old_api_key_field_still_works(client):
+    r = client.post("/api/settings", json={"api_key": "sk-ant-test-1234567890"})
+    assert r.json()["keys"]["claude"]["set"] is True
+
+
+def test_old_config_format_is_read(client, tmp_path):
+    (tmp_path / "config.json").write_text('{"anthropic_api_key": "sk-ant-stary-123456"}')
+    assert client.get("/api/settings").json()["keys"]["claude"]["set"] is True
+
+
+def test_claude_model_choice(client):
+    assert client.get("/api/settings").json()["claude_model"] == "claude-haiku-5-5"
+    r = client.post("/api/settings", json={"claude_model": "claude-sonnet-5-5"})
+    assert r.json()["claude_model"] == "claude-sonnet-5-5"
+    assert client.post("/api/settings", json={"claude_model": "gpt-5"}).status_code == 400
 
 
 # ------------------------------------------------------------ lokálna AI (Ollama)
@@ -160,8 +179,7 @@ def fake_ollama(monkeypatch):
     return calls
 
 
-def test_auto_prefers_local_ai(client, fake_ollama, monkeypatch):
-    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-ant-nieco")  # aj s kľúčom vyhrá lokálna AI
+def test_auto_uses_local_ai_when_no_keys(client, fake_ollama):
     h = client.get("/api/health").json()
     assert (h["provider"], h["model"]) == ("ollama", "qwen3.5:4b")
 
@@ -219,3 +237,120 @@ def test_ollama_status_is_cached(client, fake_ollama):
 def test_ping_is_cheap(client, fake_ollama):
     assert client.get("/api/ping").json() == {"ok": True}
     assert fake_ollama == []
+
+
+
+# ------------------------------------------------------------ cloud: Gemini / Groq
+QUIZ_JSON = json.dumps({"questions": [{
+    "question": "Kde prebieha fotosyntéza?",
+    "options": ["V chloroplastoch", "V jadre", "V mitochondriách", "V ribozómoch"],
+    "answer": 0, "explanation": "Uvádza to text."}]})
+
+
+@pytest.fixture
+def fake_cloud(monkeypatch):
+    """Falošné Gemini a Groq API. Správanie sa nastaví cez slovník `mode`."""
+    import app.cloud as cl
+
+    state = {"gemini": "ok", "gemini_flash": "ok", "groq": "ok", "calls": []}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content)
+        host = request.url.host
+        state["calls"].append((host, request.url.path, body, dict(request.headers)))
+        if host == "generativelanguage.googleapis.com":
+            if "gemini-3.8-flash:" in request.url.path and state["gemini_flash"] == "limit":
+                return httpx.Response(429, json={"error": {"message": "quota"}})
+            if state["gemini"] == "limit":
+                return httpx.Response(429, json={"error": {"message": "quota"}})
+            if state["gemini"] == "badkey":
+                return httpx.Response(403, json={"error": {"message": "API key not valid"}})
+            return httpx.Response(200, json={"candidates": [{"content": {"parts": [
+                {"text": "premýšľam…", "thought": True}, {"text": QUIZ_JSON}]}}]})
+        if host == "api.groq.com":
+            if state["groq"] == "limit":
+                return httpx.Response(429, json={"error": {"message": "rate limit"}})
+            return httpx.Response(200, json={"choices": [{"message": {"content": QUIZ_JSON}}]})
+        return httpx.Response(404)
+
+    monkeypatch.setattr(cl, "_client", lambda timeout=120.0: httpx.Client(transport=httpx.MockTransport(handler)))
+    return state
+
+
+def test_gemini_is_first_in_auto(client, fake_cloud, monkeypatch):
+    monkeypatch.setenv("GEMINI_API_KEY", "AIza-test")
+    monkeypatch.setenv("GROQ_API_KEY", "gsk_test")
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-ant-test")
+    assert client.get("/api/settings").json()["chain"] == ["gemini", "groq", "claude"]
+    data = client.post("/api/generate", json={"text": SAMPLE, "mode": "quiz"}).json()
+    assert (data["provider"], data["model"]) == ("gemini", "gemini-3.8-flash")
+    assert data["fallback_errors"] == []
+    host, path, body, headers = fake_cloud["calls"][0]
+    assert headers["x-goog-api-key"] == "AIza-test"
+    assert body["generationConfig"]["responseMimeType"] == "application/json"
+
+
+def test_gemini_falls_back_to_flash_lite(client, fake_cloud, monkeypatch):
+    monkeypatch.setenv("GEMINI_API_KEY", "AIza-test")
+    fake_cloud["gemini_flash"] = "limit"
+    data = client.post("/api/generate", json={"text": SAMPLE, "mode": "quiz"}).json()
+    assert (data["provider"], data["model"]) == ("gemini", "gemini-3.5-flash-lite")
+
+
+def test_falls_back_to_groq_when_gemini_limit(client, fake_cloud, monkeypatch):
+    monkeypatch.setenv("GEMINI_API_KEY", "AIza-test")
+    monkeypatch.setenv("GROQ_API_KEY", "gsk_test")
+    fake_cloud["gemini"] = "limit"
+    data = client.post("/api/generate", json={"text": SAMPLE, "mode": "quiz"}).json()
+    assert data["provider"] == "groq"
+    assert "Gemini" in data["fallback_errors"][0]
+    groq_call = [c for c in fake_cloud["calls"] if c[0] == "api.groq.com"][0]
+    assert groq_call[2]["response_format"] == {"type": "json_object"}
+    assert groq_call[3]["authorization"] == "Bearer gsk_test"
+
+
+def test_falls_back_to_local_ai(client, fake_cloud, fake_ollama, monkeypatch):
+    monkeypatch.setenv("GEMINI_API_KEY", "AIza-test")
+    monkeypatch.setenv("GROQ_API_KEY", "gsk_test")
+    fake_cloud["gemini"] = fake_cloud["groq"] = "limit"
+    data = client.post("/api/generate", json={"text": SAMPLE, "mode": "quiz"}).json()
+    assert data["provider"] == "ollama"
+    assert len(data["fallback_errors"]) == 2
+
+
+def test_all_providers_fail_gives_readable_error(client, fake_cloud, monkeypatch):
+    monkeypatch.setenv("GEMINI_API_KEY", "AIza-zly")
+    fake_cloud["gemini"] = "badkey"
+    r = client.post("/api/generate", json={"text": SAMPLE, "mode": "quiz"})
+    assert r.status_code == 502
+    assert "neplatný" in r.json()["detail"]
+
+
+def test_groq_gets_shorter_text(client, fake_cloud, monkeypatch):
+    monkeypatch.setenv("GROQ_API_KEY", "gsk_test")
+    long_text = SAMPLE * 200  # ~80 000 znakov
+    data = client.post("/api/generate", json={"text": long_text, "mode": "quiz"}).json()
+    assert data["truncated"] is True
+    sent = fake_cloud["calls"][0][2]["messages"][1]["content"]
+    assert len(sent) < 16_000
+
+
+def test_explicit_provider_without_key_is_demo(client, fake_cloud):
+    client.post("/api/settings", json={"provider": "gemini"})
+    assert client.get("/api/health").json()["provider"] == "demo"
+
+
+def test_claude_uses_selected_model(client, monkeypatch):
+    import app.cloud as cl
+
+    seen = {}
+
+    def fake_claude(key, model, system, user):
+        seen.update(key=key, model=model)
+        return QUIZ_JSON, model
+
+    monkeypatch.setattr(cl, "claude", fake_claude)
+    client.post("/api/settings", json={"keys": {"claude": "sk-ant-test-123456"}})
+    data = client.post("/api/generate", json={"text": SAMPLE, "mode": "quiz"}).json()
+    assert data["provider"] == "claude"
+    assert seen == {"key": "sk-ant-test-123456", "model": "claude-haiku-5-5"}

@@ -88,18 +88,30 @@ button.secondary { background: var(--accent-soft); color: var(--accent); }
   background: var(--accent-soft); border-radius: var(--radius); }
 
 /* Nastavenia AI */
-dialog { width: min(560px, 94vw); max-height: 92vh; }
-.providers { border: 0; padding: 0; margin: 0 0 14px; display: grid; gap: 8px; }
-.providers label { display: block; padding: 10px 12px; border: 1px solid #e5e0d4;
+dialog { width: min(580px, 94vw); max-height: 92vh; }
+.chain { background: var(--accent-soft); color: var(--accent); padding: 8px 12px;
+  border-radius: 10px; font-size: .9rem; margin: -4px 0 14px; }
+.providers { border: 0; padding: 0; margin: 0 0 14px; display: grid; gap: 6px; }
+.providers label { display: block; padding: 8px 12px; border: 1px solid #e5e0d4;
   border-radius: 10px; cursor: pointer; }
 .providers label:has(input:checked) { border-color: var(--accent); background: var(--accent-soft); }
-.panel { border-top: 1px solid #eee; padding-top: 6px; margin-top: 10px; }
-.panel h3 { font-size: 1rem; margin: 10px 0 6px; }
-.steps { margin: 6px 0 12px; padding-left: 20px; }
-.ok { color: var(--good); font-weight: 600; margin: 4px 0 10px; }
-.field { display: block; font-size: .9rem; color: var(--muted); }
-.field select { margin-top: 4px; margin-bottom: 4px; }
+.tag { font-size: .72rem; padding: 2px 8px; border-radius: 99px; vertical-align: middle; font-weight: 600; }
+.tag.free { background: #e8f5e9; color: var(--good); }
+.tag.paid { background: #fff3cd; color: #7a5b00; }
+.panel { border: 1px solid #eee; border-radius: 12px; padding: 4px 14px; margin-top: 8px; }
+.panel[open] { padding-bottom: 12px; }
+.panel summary { cursor: pointer; font-weight: 600; padding: 8px 0; }
+.panel .status { font-weight: 500; font-size: .85rem; float: right; color: var(--muted); }
+.panel .status.ok { color: var(--good); }
+.steps { margin: 6px 0 10px; padding-left: 20px; font-size: .92rem; }
+.steps a, .panel a { color: var(--accent); font-weight: 600; }
+.small { font-size: .8rem; }
+.key-row { display: flex; gap: 8px; }
+.key-row input { flex: 1; padding: 10px; border-radius: 10px; border: 1px solid #ddd6c8; font: inherit; margin: 0; }
+.field { display: block; font-size: .9rem; color: var(--muted); margin-bottom: 10px; }
+.field select { margin-top: 4px; }
 progress { width: 100%; height: 12px; accent-color: var(--accent); }
 .actions.end { justify-content: flex-end; margin-top: 16px; }
 .badge.local { background: #e3ede9; color: var(--accent); }
 .badge.cloud { background: #e8eaf6; color: #303f9f; }
+.meta { color: var(--muted); font-size: .85rem; margin: 0 0 6px; }

@@ -13,7 +13,7 @@ const esc = (s) =>
 const dlg = $("#settings");
 let settings = null;
 
-const PROVIDER_LABEL = { ollama: "🖥️ Lokálna AI", claude: "☁️ Claude", demo: "Demo režim – bez AI" };
+const LABEL = { gemini: "✨ Gemini", groq: "⚡ Groq", claude: "☁️ Claude", ollama: "🖥️ Lokálna AI", demo: "Demo" };
 
 function fmtGB(bytes) {
   return (bytes / 1e9).toLocaleString("sk", { maximumFractionDigits: 1 }) + " GB";
@@ -21,23 +21,45 @@ function fmtGB(bytes) {
 
 function applySettings(s) {
   settings = s;
+  const p = s.active_provider;
+
   // odznak v hlavičke
   const badge = $("#ai-badge");
-  const p = s.active_provider;
-  badge.className = "badge " + (p === "ollama" ? "local" : p === "claude" ? "cloud" : "");
-  badge.textContent = PROVIDER_LABEL[p] + (s.active_model ? ` · ${s.active_model}` : "") +
-    (p === "demo" ? " · nastav AI v ⚙️" : "");
+  badge.className = "badge " + (p === "ollama" ? "local" : p === "demo" ? "" : "cloud");
+  badge.textContent = p === "demo"
+    ? "Demo režim – bez AI · zapni AI v ⚙️"
+    : `${LABEL[p]} · ${s.active_model}`;
 
-  // voľba poskytovateľa
+  // poradie pri automatickom režime
+  $("#chain-info").textContent = s.chain[0] === "demo"
+    ? "Zatiaľ nemáš nastavenú žiadnu AI. Najrýchlejšie: bezplatný kľúč pre Gemini nižšie ⬇️"
+    : "Použije sa: " + s.chain.map((x) => LABEL[x]).join(" → ");
+
   document.querySelectorAll("[name=provider]").forEach((r) => (r.checked = r.value === s.provider));
+
+  // kľúče
+  document.querySelectorAll("details[data-key]").forEach((d) => {
+    const k = s.keys[d.dataset.key];
+    const st = d.querySelector(".status");
+    st.textContent = k.set ? `✔ ${k.masked}` : "nenastavené";
+    st.classList.toggle("ok", k.set);
+    d.querySelector(".remove-key").hidden = !k.set;
+  });
+
+  // Claude model
+  $("#claude-model").innerHTML = s.claude_models
+    .map((m) => `<option value="${esc(m.id)}">${esc(m.label)}</option>`).join("");
+  $("#claude-model").value = s.claude_model;
 
   // Ollama
   const o = s.ollama;
   $("#ollama-off").hidden = o.running;
   $("#ollama-on").hidden = !o.running;
+  const installed = new Set(o.models.map((m) => m.name));
+  const ready = installed.has(o.model) || installed.has(o.model + ":latest");
+  $("#ollama-status").textContent = !o.running ? "nebeží" : ready ? `✔ ${o.model}` : "treba stiahnuť model";
+  $("#ollama-status").classList.toggle("ok", o.running && ready);
   if (o.running) {
-    const installed = new Set(o.models.map((m) => m.name));
-    const sel = $("#model-select");
     const opts = [];
     for (const m of o.models) opts.push(`<option value="${esc(m.name)}">✔ ${esc(m.name)} (${fmtGB(m.size)})</option>`);
     for (const r of o.recommended)
@@ -45,15 +67,10 @@ function applySettings(s) {
         opts.push(`<option value="${esc(r.name)}">⬇️ ${esc(r.name)} – ${esc(r.size)}, RAM ${esc(r.ram)}</option>`);
     if (!installed.has(o.model) && !o.recommended.some((r) => r.name === o.model))
       opts.push(`<option value="${esc(o.model)}">⬇️ ${esc(o.model)}</option>`);
-    sel.innerHTML = opts.join("");
-    sel.value = o.model;
+    $("#model-select").innerHTML = opts.join("");
+    $("#model-select").value = o.model;
     updateModelNote();
   }
-
-  // Claude
-  $("#key-status").textContent = s.has_key
-    ? `✔ Kľúč je nastavený (${s.key}).`
-    : "Kľúč nie je nastavený.";
 }
 
 function updateModelNote() {
@@ -76,7 +93,7 @@ async function postSettings(body) {
   });
   const data = await res.json();
   if (!res.ok) {
-    $("#settings-error").textContent = data.detail || "Nepodarilo sa uložiť.";
+    $("#settings-error").textContent = typeof data.detail === "string" ? data.detail : "Nepodarilo sa uložiť.";
     $("#settings-error").hidden = false;
     return null;
   }
@@ -136,6 +153,19 @@ async function pullModel() {
   }
 }
 
+// ukladanie kľúčov (Gemini / Groq / Claude)
+document.querySelectorAll("details[data-key]").forEach((d) => {
+  const name = d.dataset.key;
+  const input = d.querySelector(".key-input");
+  const save = async () => {
+    if (!input.value.trim()) return;
+    if (await postSettings({ keys: { [name]: input.value } })) input.value = "";
+  };
+  d.querySelector(".save-key").onclick = save;
+  input.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); save(); } });
+  d.querySelector(".remove-key").onclick = () => postSettings({ keys: { [name]: "" } });
+});
+
 $("#open-settings").onclick = () => { loadSettings(true); dlg.showModal(); };
 $("#recheck").onclick = () => loadSettings(true);
 $("#pull-btn").onclick = pullModel;
@@ -144,11 +174,10 @@ $("#model-select").onchange = () => {
   const name = $("#model-select").value;
   if (settings.ollama.models.some((m) => m.name === name)) postSettings({ ollama_model: name });
 };
+$("#claude-model").onchange = () => postSettings({ claude_model: $("#claude-model").value });
 document.querySelectorAll("[name=provider]").forEach((r) =>
   r.addEventListener("change", () => postSettings({ provider: r.value }))
 );
-$("#save-key").onclick = () => postSettings({ api_key: $("#api-key").value }).then((d) => d && ($("#api-key").value = ""));
-$("#remove-key").onclick = () => postSettings({ api_key: "" });
 $("#settings-form").addEventListener("submit", () => loadSettings());
 
 // pri prvom spustení bez AI rovno ukáž nastavenia
@@ -211,9 +240,10 @@ async function generate(mode) {
   }
   const buttons = document.querySelectorAll("[data-mode]");
   buttons.forEach((b) => (b.disabled = true));
+  $("#meta").hidden = true;
   $("#loading").textContent = settings?.active_provider === "ollama"
     ? "🖥️ Lokálna AI premýšľa… na bežnom notebooku to môže trvať aj minútu."
-    : "AI premýšľa… 🤔";
+    : `${LABEL[settings?.active_provider] || "AI"} premýšľa… 🤔`;
   $("#loading").hidden = false;
   try {
     const res = await fetch("/api/generate", {
@@ -224,6 +254,7 @@ async function generate(mode) {
     const data = await res.json();
     if (!res.ok) throw new Error(typeof data.detail === "string" ? data.detail : "Chyba servera");
     ({ summary: renderSummary, flashcards: renderFlashcards, quiz: renderQuiz })[mode](data);
+    showMeta(data);
     resultCard.scrollIntoView({ behavior: "smooth" });
   } catch (err) {
     showError(err.message);
@@ -231,6 +262,14 @@ async function generate(mode) {
     $("#loading").hidden = true;
     buttons.forEach((b) => (b.disabled = false));
   }
+}
+
+function showMeta(d) {
+  let txt = `Vytvoril: ${d.provider_label}` + (d.model ? ` (${d.model})` : "");
+  if (d.fallback_errors?.length) txt += ` · automaticky prepnuté, lebo ${d.fallback_errors.join("; ")}`;
+  if (d.truncated) txt += " · text bol dlhý, použil sa jeho začiatok";
+  $("#meta").textContent = txt;
+  $("#meta").hidden = false;
 }
 
 function showError(msg) {

@@ -1,15 +1,27 @@
-"""Komunikácia s AI: lokálna (Ollama), Claude API alebo demo režim."""
+"""Výber AI a generovanie výstupov s automatickým prepínaním (fallback).
+
+Režim „auto“ skúša poskytovateľov v poradí:
+    Gemini (zadarmo) → Groq (zadarmo) → Claude (platené) → lokálna AI → demo
+Keď jeden zlyhá alebo minie limit, použije sa ďalší.
+"""
 
 from __future__ import annotations
 
 import json
-import os
 import re
 
-from app import config, ollama
+from app import cloud, config, ollama
 
-MAX_CHARS = 120_000  # približne 30k tokenov textu
-MODEL = os.getenv("ANTHROPIC_MODEL", "claude-sonnet-5-5")
+MAX_CHARS = 200_000  # najviac, čo appka prijme
+
+LABELS = {
+    "gemini": "✨ Gemini",
+    "groq": "⚡ Groq",
+    "claude": "☁️ Claude",
+    "ollama": "🖥️ Lokálna AI",
+    "demo": "Demo",
+}
+AUTO_ORDER = ("gemini", "groq", "claude", "ollama")
 
 SYSTEM_PROMPT = (
     "Si trpezlivý tútor, ktorý pomáha študentom pripraviť sa na skúšky. "
@@ -82,29 +94,64 @@ SCHEMAS = {
 }
 
 
-def active_provider() -> tuple[str, str | None]:
-    """Vráti (poskytovateľ, model), ktorý sa reálne použije.
+def _available(provider: str) -> bool:
+    if provider in config.KEY_PROVIDERS:
+        return config.has_key(provider)
+    if provider == "ollama":
+        return ollama.has_model(config.get("ollama_model"))
+    return provider == "demo"
 
-    auto = lokálna AI, ak beží a má model → inak Claude, ak je kľúč → inak demo.
-    """
+
+def chain() -> list[str]:
+    """Poradie poskytovateľov, ktoré sa skúsia pri generovaní."""
     choice = config.get("provider")
-    model = config.get("ollama_model")
-    if choice == "demo":
-        return "demo", None
-    if choice == "claude":
-        return ("claude", MODEL) if config.has_api_key() else ("demo", None)
+    if choice == "auto":
+        found = [p for p in AUTO_ORDER if _available(p)]
+        return found or ["demo"]
     if choice == "ollama":
-        return "ollama", model
-    # auto
-    if ollama.has_model(model):
-        return "ollama", model
-    if config.has_api_key():
-        return "claude", MODEL
-    return "demo", None
+        return ["ollama"]  # chýbajúci model → zrozumiteľná chyba pri generovaní
+    if choice in config.KEY_PROVIDERS and not config.has_key(choice):
+        return ["demo"]
+    return [choice]
+
+
+def model_for(provider: str) -> str | None:
+    return {
+        "gemini": cloud.GEMINI_MODELS[0],
+        "groq": cloud.GROQ_MODEL,
+        "claude": config.get("claude_model"),
+        "ollama": config.get("ollama_model"),
+    }.get(provider)
+
+
+def active_provider() -> tuple[str, str | None]:
+    first = chain()[0]
+    return first, model_for(first)
 
 
 def is_demo_mode() -> bool:
     return active_provider()[0] == "demo"
+
+
+def _ask(provider: str, text: str, mode: str, count: int) -> tuple[str, str]:
+    """Zavolá jedného poskytovateľa, vráti (surová odpoveď, model)."""
+    material = text[: _limit_for(provider)]
+    task = PROMPTS[mode].format(count=count)
+    if provider == "ollama":
+        user = f"<material>\n{material}\n</material>\n\n{task}"
+        model = config.get("ollama_model")
+        return ollama.chat(model, SYSTEM_PROMPT, user, SCHEMAS[mode]), model
+    # cloud modelom pošleme aj schému v texte – pomáha dodržať formát
+    user = (f"<material>\n{material}\n</material>\n\n{task}\n\n"
+            f"JSON schéma odpovede:\n{json.dumps(SCHEMAS[mode], ensure_ascii=False)}")
+    if provider == "gemini":
+        return cloud.gemini(config.get_key("gemini"), SYSTEM_PROMPT, user)
+    if provider == "groq":
+        return cloud.groq(config.get_key("groq"), SYSTEM_PROMPT, user)
+    if provider == "claude":
+        return cloud.claude(config.get_key("claude"), config.get("claude_model"),
+                            SYSTEM_PROMPT, user)
+    raise ValueError(f"Neznámy poskytovateľ: {provider}")
 
 
 def _parse_json(raw: str) -> dict:
@@ -140,54 +187,41 @@ def _validate(mode: str, data: dict) -> dict:
     return data
 
 
+def _limit_for(provider: str) -> int:
+    return {"gemini": cloud.GEMINI_MAX_CHARS, "groq": cloud.GROQ_MAX_CHARS,
+            "claude": cloud.CLAUDE_MAX_CHARS, "ollama": ollama.MAX_LOCAL_CHARS}.get(provider, MAX_CHARS)
+
+
 def generate(text: str, mode: str, count: int = 10) -> dict:
     if mode not in PROMPTS:
         raise ValueError(f"Neznámy režim: {mode}")
-    provider, model = active_provider()
 
-    if provider == "demo":
-        data = _demo(text[:MAX_CHARS], mode, count)
-    elif provider == "ollama":
-        text = text[: ollama.MAX_LOCAL_CHARS]
-        raw = ollama.chat(
-            model,
-            SYSTEM_PROMPT,
-            f"<material>\n{text}\n</material>\n\n" + PROMPTS[mode].format(count=count),
-            SCHEMAS[mode],
+    errors: list[str] = []
+    for provider in chain():
+        if provider == "demo":
+            data, model = _demo(text[:MAX_CHARS], mode, count), None
+        else:
+            try:
+                raw, model = _ask(provider, text, mode, count)
+                data = _validate(mode, _parse_json(raw))
+                if not any(data.get(k) for k in ("sections", "cards", "questions")):
+                    raise ValueError("AI vrátila prázdny výsledok")
+            except ValueError as exc:
+                errors.append(f"{LABELS[provider]}: {exc}")
+                continue
+        data = _validate(mode, data)
+        data.update(
+            mode=mode,
+            provider=provider,
+            provider_label=LABELS[provider],
+            model=model,
+            demo=provider == "demo",
+            fallback_errors=errors,  # kto zlyhal predtým (pre info v appke)
+            truncated=len(text) > _limit_for(provider),
         )
-        data = _parse_json(raw)
-    else:
-        import anthropic
+        return data
 
-        text = text[:MAX_CHARS]
-
-        client = anthropic.Anthropic()
-        try:
-            message = client.messages.create(
-                model=MODEL,
-                max_tokens=8000,
-                system=SYSTEM_PROMPT,
-                messages=[
-                    {
-                        "role": "user",
-                        "content": (
-                            f"<material>\n{text}\n</material>\n\n"
-                            + PROMPTS[mode].format(count=count)
-                        ),
-                    }
-                ],
-            )
-        except anthropic.APIError as exc:
-            raise ValueError(f"Chyba Claude API: {exc}") from exc
-        raw = "".join(b.text for b in message.content if b.type == "text")
-        data = _parse_json(raw)
-
-    data = _validate(mode, data)
-    data["mode"] = mode
-    data["provider"] = provider
-    data["model"] = model
-    data["demo"] = provider == "demo"
-    return data
+    raise ValueError(" · ".join(errors) or "Žiadna AI nie je dostupná")
 
 
 # ---------------------------------------------------------------- demo režim

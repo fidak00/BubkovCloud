@@ -6,23 +6,33 @@ Nahraj prednášku (PDF alebo text) a AI ti z nej pripraví:
 - **🃏 Kartičky** – otočné kartičky otázka/odpoveď na aktívne učenie
 - **✅ Test** – otázky s možnosťami, vyhodnotením a vysvetlením
 
-**AI beží priamo v tvojom počítači** – zadarmo, offline a bez API kľúča
-(lokálny model cez [Ollama](https://ollama.com)). Voliteľne môžeš použiť
-Claude API pre najvyššiu kvalitu.
+**Funguje zadarmo** – appka kombinuje viac bezplatných AI a keď jednej
+dôjde limit, **sama prepne na ďalšiu**. Bez internetu použije lokálny model.
 
-Postavené na **Python + FastAPI**, lokálnom LLM (**Ollama**, Qwen 3.5 / Gemma 4)
-a **Claude API**. Frontend je čistý HTML/CSS/JS bez frameworku, desktop
-okno cez **pywebview**, balenie cez **PyInstaller**.
+Postavené na **Python + FastAPI**, frontend v čistom HTML/CSS/JS, desktop
+okno cez **pywebview**, balenie cez **PyInstaller**, CI cez **GitHub Actions**.
 
-## 🤖 Režimy AI
+## 🤖 AI poskytovatelia
 
-| Režim | Cena | Internet | Kvalita | Čo treba |
+| | Cena | Kvalita | Limit zadarmo | Kľúč |
 |---|---|---|---|---|
-| 🖥️ **Lokálna AI** (predvolená) | zadarmo | nie | dobrá | [Ollama](https://ollama.com/download) + model (stiahneš v appke jedným klikom) |
-| ☁️ **Claude API** | platené | áno | najlepšia | API kľúč z console.anthropic.com |
-| Demo | zadarmo | nie | len doplňovačky | nič |
+| ✨ **Google Gemini** (`gemini-3.8-flash` → `gemini-3.5-flash-lite`) | zadarmo | veľmi dobrá | denný limit | [aistudio.google.com/apikey](https://aistudio.google.com/apikey) |
+| ⚡ **Groq** (`openai/gpt-oss-120b`) | zadarmo | dobrá, bleskovo rýchla | ~1 000 požiadaviek/deň, kratšie texty | [console.groq.com/keys](https://console.groq.com/keys) |
+| ☁️ **Claude** (Haiku 5.5 / Sonnet 5.5) | platené | najlepšia | – | [console.anthropic.com](https://console.anthropic.com/settings/keys) |
+| 🖥️ **Lokálna AI** ([Ollama](https://ollama.com)) | zadarmo, offline | slabšia, pomalšia | bez limitu | netreba |
+| Demo | zadarmo | len doplňovačky | – | – |
 
-Režim *Automaticky* použije lokálnu AI, ak je pripravená, inak Claude, inak demo.
+**Režim „Automaticky“** skúša poradie **Gemini → Groq → Claude → lokálna AI → demo**
+a použije prvého, ktorý má kľúč a odpovie. Keď Gemini minie denný limit
+(HTTP 429), požiadavka ide automaticky ďalej – používateľ len uvidí, kto
+odpoveď vytvoril. Kľúče sa ukladajú iba v počítači
+(`~/.studijny-partak/config.json`, práva 600) alebo cez premenné
+`GEMINI_API_KEY`, `GROQ_API_KEY`, `ANTHROPIC_API_KEY`.
+
+Výstup je vždy JSON: lokálny model dostane vynútenú **JSON schému**
+(structured outputs), Gemini `responseMimeType: application/json`, Groq
+`response_format: json_object`. Odpoveď sa navyše validuje (napr. index
+správnej odpovede v teste) a pri chybe sa skúsi ďalší poskytovateľ.
 
 **Odporúčané lokálne modely:**
 
@@ -33,9 +43,6 @@ Režim *Automaticky* použije lokálnu AI, ak je pripravená, inak Claude, inak 
 | `qwen3.5:9b` | 6,6 GB | 16 GB | lepšia slovenčina |
 | `gemma4:12b` | 7,7 GB | 16 GB | veľmi dobrá v európskych jazykoch |
 
-Lokálny model dostane vynútenú **JSON schému** (structured outputs), takže
-výstup je vždy platný a appka ho vie zobraziť.
-
 ## 💻 Desktop appka (Windows / macOS)
 
 Hotovú appku stiahneš v sekcii **Releases** tohto repozitára:
@@ -44,9 +51,9 @@ Hotovú appku stiahneš v sekcii **Releases** tohto repozitára:
   (pri hláške „Windows chránil váš počítač“ klikni *Ďalšie informácie → Spustiť aj tak*)
 - **macOS:** `StudijnyPartak-macOS.zip` → rozbaľ → pravý klik na appku → *Otvoriť*
 
-Pri prvom spustení sa otvorí ⚙️ Nastavenia: nainštaluj Ollamu, klikni
-*Skontrolovať znova* a *Stiahnuť model*. Hotovo – odteraz funguje aj offline.
-Nastavenia sa ukladajú iba v počítači (`~/.studijny-partak/config.json`).
+Pri prvom spustení sa otvorí ⚙️ Nastavenia. Najrýchlejší štart: vytvor si
+**bezplatný Gemini kľúč** (minúta práce) a vlož ho. Pre istotu pridaj aj
+bezplatný **Groq** kľúč a prípadne **Ollamu** na prácu offline.
 
 **Ako to funguje:** `desktop.py` spustí FastAPI server na pozadí (iba na `127.0.0.1`)
 a zobrazí ho v natívnom okne cez [pywebview](https://pywebview.flowrl.com/).
@@ -88,7 +95,8 @@ pytest
 ```
 app/
   main.py        # FastAPI – endpointy /api/extract, /api/generate
-  ai.py          # prompty, JSON schémy, výber AI (lokálna / Claude / demo)
+  ai.py          # prompty, JSON schémy, poradie AI a automatické prepínanie
+  cloud.py       # Gemini, Groq, Claude
   ollama.py      # lokálna AI – stav, zoznam a sťahovanie modelov, chat
   config.py      # uloženie API kľúča
   static/        # frontend (index.html, style.css, app.js)
@@ -105,7 +113,7 @@ tests/           # pytest testy
 | GET    | `/api/health`   | stav + či beží demo režim                          |
 | POST   | `/api/extract`  | nahraj `.pdf` / `.txt` / `.md` → vráti text        |
 | POST   | `/api/generate` | `{text, mode: summary\|flashcards\|quiz, count}`   |
-| GET/POST | `/api/settings` | režim AI, model, API kľúč                     |
+| GET/POST | `/api/settings` | režim AI, poradie, kľúče, modely              |
 | POST   | `/api/ollama/pull` | stiahne lokálny model, priebeh ako NDJSON stream |
 
 ## Plán (roadmap)
@@ -118,4 +126,5 @@ tests/           # pytest testy
 - [ ] Prihlasovanie a zdieľanie balíčkov kartičiek so spolužiakmi
 - [x] Desktop appka (.exe / .app) + GitHub Actions CI
 - [x] Lokálna AI cez Ollamu – zadarmo a offline
+- [x] Viac bezplatných AI (Gemini, Groq) s automatickým prepínaním
 - [ ] Podpísanie appky (bez varovania Windows/macOS)

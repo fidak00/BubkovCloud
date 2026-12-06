@@ -24,11 +24,8 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 from pypdf import PdfReader
 
-from app import config, ollama
-from app.ai import MAX_CHARS, active_provider, generate
-from app.config import load_into_env, masked_key, save_api_key
-
-load_into_env()
+from app import cloud, config, ollama
+from app.ai import LABELS, MAX_CHARS, active_provider, chain, generate
 
 STATIC_DIR = Path(__file__).parent / "static"
 
@@ -61,9 +58,11 @@ def health() -> dict:
 
 class SettingsRequest(BaseModel):
     # None = nemeniť
-    api_key: str | None = Field(default=None, max_length=300)
-    provider: str | None = Field(default=None, pattern="^(auto|ollama|claude|demo)$")
+    provider: str | None = Field(default=None, pattern="^(auto|gemini|groq|ollama|claude|demo)$")
     ollama_model: str | None = Field(default=None, max_length=100)
+    claude_model: str | None = Field(default=None, max_length=100)
+    keys: dict[str, str] | None = None  # {"gemini": "...", "groq": "", ...}; "" = odstrániť
+    api_key: str | None = Field(default=None, max_length=300)  # staré API → Claude
 
 
 @app.get("/api/settings")
@@ -74,9 +73,15 @@ def get_settings(fresh: bool = False) -> dict:
     return {
         "provider": config.get("provider"),
         "active_provider": provider,
+        "active_label": LABELS[provider],
         "active_model": model,
-        "has_key": config.has_api_key(),
-        "key": masked_key(),
+        "chain": chain(),
+        "keys": {
+            p: {"set": config.has_key(p), "masked": config.masked_key(p)}
+            for p in config.KEY_PROVIDERS
+        },
+        "claude_model": config.get("claude_model"),
+        "claude_models": cloud.CLAUDE_MODELS,
         "ollama": {
             **ollama.status(),
             "model": config.get("ollama_model"),
@@ -88,11 +93,20 @@ def get_settings(fresh: bool = False) -> dict:
 
 @app.post("/api/settings")
 def set_settings(req: SettingsRequest) -> dict:
+    keys = dict(req.keys or {})
     if req.api_key is not None:
-        key = req.api_key.strip()
-        if key and not key.startswith("sk-"):
-            raise HTTPException(400, "Toto nevyzerá ako Anthropic API kľúč (začína na sk-).")
-        save_api_key(key)
+        keys["claude"] = req.api_key
+    for name, key in keys.items():
+        if name not in config.KEY_PROVIDERS:
+            raise HTTPException(400, f"Neznámy poskytovateľ: {name}")
+        key = (key or "").strip()
+        if len(key) > 300 or any(ch.isspace() for ch in key):
+            raise HTTPException(400, "Kľúč vyzerá zle – skopíruj ho znova celý, bez medzier.")
+        if key and name == "claude" and not key.startswith("sk-"):
+            raise HTTPException(400, "Toto nevyzerá ako Claude kľúč (začína na sk-ant-).")
+        if key and name == "groq" and not key.startswith("gsk_"):
+            raise HTTPException(400, "Toto nevyzerá ako Groq kľúč (začína na gsk_).")
+        config.save_key(name, key)
     if req.provider is not None:
         config.set_value("provider", req.provider)
     if req.ollama_model is not None:
@@ -100,6 +114,10 @@ def set_settings(req: SettingsRequest) -> dict:
         if not ollama.MODEL_NAME_RE.match(name):
             raise HTTPException(400, "Neplatný názov modelu.")
         config.set_value("ollama_model", name)
+    if req.claude_model is not None:
+        if req.claude_model not in {m["id"] for m in cloud.CLAUDE_MODELS}:
+            raise HTTPException(400, "Neznámy Claude model.")
+        config.set_value("claude_model", req.claude_model)
     return get_settings()
 
 
