@@ -9,9 +9,57 @@ const esc = (s) =>
     ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c])
   );
 
-fetch("/api/health")
-  .then((r) => r.json())
-  .then((d) => d.demo_mode && $("#demo-badge").classList.remove("hidden"));
+// ---------- nastavenia (API kľúč)
+const dlg = $("#settings");
+
+function applySettings(s) {
+  $("#demo-badge").classList.toggle("hidden", s.has_key);
+  $("#key-status").textContent = s.has_key
+    ? `✔ Kľúč je nastavený (${s.key}). AI je zapnutá.`
+    : "Kľúč nie je nastavený – appka beží v demo režime.";
+}
+
+async function loadSettings() {
+  const s = await (await fetch("/api/settings")).json();
+  applySettings(s);
+  return s;
+}
+
+async function saveKey(key) {
+  $("#settings-error").hidden = true;
+  const res = await fetch("/api/settings", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ api_key: key }),
+  });
+  const data = await res.json();
+  if (!res.ok) {
+    $("#settings-error").textContent = data.detail || "Nepodarilo sa uložiť.";
+    $("#settings-error").hidden = false;
+    return false;
+  }
+  applySettings(data);
+  $("#api-key").value = "";
+  return true;
+}
+
+$("#open-settings").onclick = () => { loadSettings(); dlg.showModal(); };
+$("#close-settings").onclick = () => dlg.close();
+$("#remove-key").onclick = () => saveKey("");
+$("#settings-form").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  if (await saveKey($("#api-key").value)) dlg.close();
+});
+
+// pri prvom spustení bez kľúča rovno ukáž nastavenia
+loadSettings().then((s) => {
+  try {
+    if (!s.has_key && !localStorage.getItem("settingsShown")) {
+      localStorage.setItem("settingsShown", "1");
+      dlg.showModal();
+    }
+  } catch { /* localStorage nemusí byť dostupný */ }
+});
 
 // ---------- nahrávanie súboru
 const drop = $("#drop");

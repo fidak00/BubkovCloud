@@ -25,6 +25,9 @@ from pydantic import BaseModel, Field
 from pypdf import PdfReader
 
 from app.ai import MAX_CHARS, generate, is_demo_mode
+from app.config import load_into_env, masked_key, save_api_key
+
+load_into_env()
 
 STATIC_DIR = Path(__file__).parent / "static"
 
@@ -46,6 +49,24 @@ def index() -> FileResponse:
 @app.get("/api/health")
 def health() -> dict:
     return {"ok": True, "demo_mode": is_demo_mode()}
+
+
+class SettingsRequest(BaseModel):
+    api_key: str = Field(default="", max_length=300)
+
+
+@app.get("/api/settings")
+def get_settings() -> dict:
+    return {"has_key": not is_demo_mode(), "key": masked_key()}
+
+
+@app.post("/api/settings")
+def set_settings(req: SettingsRequest) -> dict:
+    key = req.api_key.strip()
+    if key and not key.startswith("sk-"):
+        raise HTTPException(400, "Toto nevyzerá ako Anthropic API kľúč (začína na sk-).")
+    save_api_key(key)
+    return get_settings()
 
 
 @app.post("/api/extract")

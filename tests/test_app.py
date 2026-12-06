@@ -92,3 +92,22 @@ def test_validate_drops_broken_questions():
         {"question": "bez možností", "answer": 0},
     ]}
     assert len(_validate("quiz", data)["questions"]) == 1
+
+
+def test_settings_save_and_remove(client, tmp_path, monkeypatch):
+    import app.config as cfg
+
+    monkeypatch.setattr(cfg, "CONFIG_DIR", tmp_path)
+    monkeypatch.setattr(cfg, "CONFIG_FILE", tmp_path / "config.json")
+
+    assert client.get("/api/settings").json()["has_key"] is False
+    assert client.post("/api/settings", json={"api_key": "zlykluc"}).status_code == 400
+
+    r = client.post("/api/settings", json={"api_key": "sk-ant-test-1234567890"})
+    assert r.json() == {"has_key": True, "key": "sk-ant-…7890"}
+    assert "sk-ant-test-1234567890" in (tmp_path / "config.json").read_text()
+    assert client.get("/api/health").json()["demo_mode"] is False
+
+    r = client.post("/api/settings", json={"api_key": ""})
+    assert r.json()["has_key"] is False
+    assert "anthropic_api_key" not in (tmp_path / "config.json").read_text()

@@ -8,7 +8,30 @@ Nahraj prednášku (PDF alebo text) a AI ti z nej za pár sekúnd pripraví:
 
 Postavené na **Python + FastAPI** a **Claude API** (Anthropic). Frontend je čistý HTML/CSS/JS bez frameworku.
 
-## Spustenie
+## 💻 Desktop appka (Windows / macOS)
+
+Hotovú appku stiahneš v sekcii **Releases** tohto repozitára:
+
+- **Windows:** `StudijnyPartak-Windows.zip` → rozbaľ → spusti `StudijnyPartak.exe`
+  (pri hláške „Windows chránil váš počítač“ klikni *Ďalšie informácie → Spustiť aj tak*)
+- **macOS:** `StudijnyPartak-macOS.zip` → rozbaľ → pravý klik na appku → *Otvoriť*
+
+Pri prvom spustení zadaj v ⚙️ svoj Anthropic API kľúč – uloží sa iba v počítači
+(`~/.studijny-partak/config.json`).
+
+**Ako to funguje:** `desktop.py` spustí FastAPI server na pozadí (iba na `127.0.0.1`)
+a zobrazí ho v natívnom okne cez [pywebview](https://pywebview.flowrl.com/).
+PyInstaller to zbalí do jedného programu. Novú verziu vydáš takto:
+
+```bash
+git tag v0.2.0 && git push origin v0.2.0
+```
+
+GitHub Actions spustí testy, zostaví `.exe` aj `.app` a vytvorí Release.
+
+Zostavenie u seba: `pip install -r requirements.txt -r requirements-desktop.txt && python build.py`
+
+## Spustenie ako web (vývoj)
 
 ```bash
 python -m venv .venv
@@ -36,7 +59,11 @@ pytest
 app/
   main.py        # FastAPI – endpointy /api/extract, /api/generate
   ai.py          # prompty, volanie Claude API, validácia JSON, demo režim
+  config.py      # uloženie API kľúča
   static/        # frontend (index.html, style.css, app.js)
+desktop.py       # desktop spúšťač (pywebview)
+build.py         # zostavenie cez PyInstaller
+.github/workflows/build.yml  # CI: testy + .exe/.app + Release
 tests/           # pytest testy
 ```
 
@@ -56,4 +83,5 @@ tests/           # pytest testy
 - [ ] „Vysvetli mi to inak“ – chat nad materiálom
 - [ ] OCR pre naskenované skriptá
 - [ ] Prihlasovanie a zdieľanie balíčkov kartičiek so spolužiakmi
-- [ ] Docker + nasadenie (Render / Fly.io) + GitHub Actions CI
+- [x] Desktop appka (.exe / .app) + GitHub Actions CI
+- [ ] Podpísanie appky (bez varovania Windows/macOS)

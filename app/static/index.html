@@ -10,8 +10,25 @@
   <header>
     <h1>📚 AI študijný parťák</h1>
     <p>Nahraj prednášku a priprav sa na skúšku za zlomok času.</p>
-    <span id="demo-badge" class="badge hidden">Demo režim – bez AI kľúča</span>
+    <span id="demo-badge" class="badge hidden">Demo režim – bez AI kľúča · nastav ho v ⚙️</span>
+    <button id="open-settings" class="settings-btn" title="Nastavenia">⚙️</button>
   </header>
+
+  <dialog id="settings">
+    <form method="dialog" id="settings-form">
+      <h2>Nastavenia</h2>
+      <p class="muted">Pre skutočné AI výstupy potrebuješ API kľúč z
+        <b>console.anthropic.com</b> → API Keys. Uloží sa iba v tvojom počítači.</p>
+      <p id="key-status" class="muted"></p>
+      <input type="password" id="api-key" placeholder="sk-ant-…" autocomplete="off" />
+      <p id="settings-error" class="error" hidden></p>
+      <div class="actions">
+        <button type="submit" id="save-key">Uložiť</button>
+        <button type="button" class="secondary" id="remove-key">Odstrániť kľúč</button>
+        <button type="button" class="secondary" id="close-settings">Zavrieť</button>
+      </div>
+    </form>
+  </dialog>
 
   <main>
     <!-- 1. Materiál -->
