@@ -23,9 +23,13 @@ jobs:
       - run: pytest -q
 
   build:
-    # .exe/.app sa zostavujú pri tagu (v0.1.0, …) alebo ručne cez „Run workflow“,
-    # aby sa zbytočne neminuli minúty (macOS stojí 10× viac)
-    if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
+    # .exe/.app sa zostavujú pri tagu (v0.1.0, …), ručne cez „Run workflow“
+    # alebo keď správa commitu obsahuje [build] – aby sa zbytočne neminuli
+    # minúty (macOS stojí 10× viac)
+    if: >-
+      startsWith(github.ref, 'refs/tags/v') ||
+      github.event_name == 'workflow_dispatch' ||
+      contains(github.event.head_commit.message, '[build]')
     needs: test
     strategy:
       fail-fast: false

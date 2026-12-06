@@ -28,6 +28,7 @@ git tag v0.2.0 && git push origin v0.2.0
 ```
 
 GitHub Actions spustí testy, zostaví `.exe` aj `.app` a vytvorí Release.
+Bez vydania stačí napísať `[build]` do správy commitu – hotové súbory nájdeš v záložke **Actions** → beh → **Artifacts**.
 
 Zostavenie u seba: `pip install -r requirements.txt -r requirements-desktop.txt && python build.py`
 
