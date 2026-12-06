@@ -1,0 +1,51 @@
+<!DOCTYPE html>
+<html lang="sk">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>AI študijný parťák</title>
+  <link rel="stylesheet" href="/static/style.css" />
+</head>
+<body>
+  <header>
+    <h1>📚 AI študijný parťák</h1>
+    <p>Nahraj prednášku a priprav sa na skúšku za zlomok času.</p>
+    <span id="demo-badge" class="badge hidden">Demo režim – bez AI kľúča</span>
+  </header>
+
+  <main>
+    <!-- 1. Materiál -->
+    <section class="card">
+      <h2>1. Materiál</h2>
+      <label class="drop" id="drop">
+        <input type="file" id="file" accept=".pdf,.txt,.md" hidden />
+        <span>Pretiahni sem <b>PDF / TXT</b> alebo klikni a vyber súbor</span>
+      </label>
+      <p class="muted">…alebo vlož text priamo:</p>
+      <textarea id="text" rows="8" placeholder="Sem vlož text z prednášky, skrípt alebo poznámok…"></textarea>
+      <p id="info" class="muted"></p>
+    </section>
+
+    <!-- 2. Čo chceš -->
+    <section class="card">
+      <h2>2. Čo chceš vytvoriť?</h2>
+      <div class="actions">
+        <button data-mode="summary">📝 Zhrnutie</button>
+        <button data-mode="flashcards">🃏 Kartičky</button>
+        <button data-mode="quiz">✅ Test</button>
+        <label class="count">Počet: <input type="number" id="count" value="10" min="3" max="30" /></label>
+      </div>
+    </section>
+
+    <!-- 3. Výsledok -->
+    <section class="card" id="result-card" hidden>
+      <div id="loading" class="loading" hidden>AI premýšľa… 🤔</div>
+      <div id="error" class="error" hidden></div>
+      <div id="result"></div>
+    </section>
+  </main>
+
+  <footer>BubkovCloud · AI študijný parťák</footer>
+  <script src="/static/app.js"></script>
+</body>
+</html>
