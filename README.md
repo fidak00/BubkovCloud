@@ -72,8 +72,11 @@ a zobrazí ho v natívnom okne cez [pywebview](https://pywebview.flowrl.com/).
 PyInstaller to zbalí do jedného programu. Novú verziu vydáš takto:
 
 ```bash
-git tag v0.2.0 && git push origin v0.2.0
+git tag v1.2.0 && git push origin v1.2.0        # normálny release
+git tag v1.2.0-beta && git push origin v1.2.0-beta   # pre-release (s pomlčkou)
 ```
+
+Alebo cez web: **Releases → Draft a new release**, nový tag, *Target: main*.
 
 GitHub Actions spustí testy, zostaví `.exe` aj `.app` a vytvorí Release.
 Bez vydania stačí napísať `[build]` do správy commitu – hotové súbory nájdeš v záložke **Actions** → beh → **Artifacts**.
