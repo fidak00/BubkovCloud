@@ -7,6 +7,7 @@ Každá funkcia vráti (surový_text_odpovede, použitý_model) alebo vyhodí:
 
 from __future__ import annotations
 
+import base64
 import hashlib
 import os
 import re
@@ -20,6 +21,7 @@ GEMINI_URL = GEMINI_BASE + "/models/{model}:generateContent"
 GEMINI_MODELS = [m.strip() for m in os.getenv(
     "GEMINI_MODELS", "gemini-3.8-flash,gemini-3.5-flash-lite,gemini-flash-latest").split(",") if m.strip()]
 GEMINI_MAX_CHARS = 200_000
+GEMINI_PDF_MAX_BYTES = 14 * 1024 * 1024  # inline PDF (base64 v požiadavke ~20 MB)
 _gemini_cache: dict[str, tuple[float, list[str]]] = {}
 
 GROQ_URL = "https://api.groq.com/openai/v1/chat/completions"
@@ -142,14 +144,19 @@ def gemini_preferred_model() -> str:
     return GEMINI_MODELS[0]
 
 
-def gemini(key: str, system: str, user: str) -> tuple[str, str]:
+def gemini(key: str, system: str, user: str, pdf: bytes | None = None) -> tuple[str, str]:
+    parts: list[dict] = []
+    if pdf:  # Gemini „vidí“ celé PDF – text, obrázky, grafy, tabuľky aj skeny
+        parts.append({"inlineData": {"mimeType": "application/pdf",
+                                     "data": base64.b64encode(pdf).decode("ascii")}})
+    parts.append({"text": user})
     payload = {
         "systemInstruction": {"parts": [{"text": system}]},
-        "contents": [{"role": "user", "parts": [{"text": user}]}],
-        "generationConfig": {"responseMimeType": "application/json", "temperature": 0.4},
+        "contents": [{"role": "user", "parts": parts}],
+        "generationConfig": {"responseMimeType": "application/json", "temperature": 0.2},
     }
     last_error: Exception | None = None
-    with _client() as c:
+    with _client(300.0 if pdf else 120.0) as c:
         for model in gemini_models(key):
             try:
                 r = c.post(GEMINI_URL.format(model=model), json=payload,
@@ -181,8 +188,8 @@ def groq(key: str, system: str, user: str) -> tuple[str, str]:
         "model": GROQ_MODEL,
         "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}],
         "response_format": {"type": "json_object"},
-        "temperature": 0.4,
-        "max_completion_tokens": 4000,
+        "temperature": 0.2,
+        "max_completion_tokens": 6000,
         "reasoning_effort": "low",
         "include_reasoning": False,
     }
@@ -219,6 +226,7 @@ def claude(key: str, model: str, system: str, user: str) -> tuple[str, str]:
         message = client.messages.create(
             model=model,
             max_tokens=8000,
+            temperature=0.2,
             system=system,
             messages=[{"role": "user", "content": user}],
         )

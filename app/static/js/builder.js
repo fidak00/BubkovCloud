@@ -111,9 +111,30 @@ const Builder = (() => {
     setInfo(`${label}${n.toLocaleString("sk")} znakov`, "ok");
   }
 
+  // PDF s obrázkami / sken → ponuka, aby Gemini čítal celé PDF
+  function showPdfBox() {
+    const m = App.material;
+    const box = $("#pdf-box");
+    if (!m || !(m.images || m.scanned)) { box.hidden = true; return; }
+    box.hidden = false;
+    $("#pdf-box-detail").textContent = m.scanned
+      ? "(naskenované PDF)"
+      : `(${m.images} ${plural(m.images, "obrázok", "obrázky", "obrázkov")} na ${m.image_pages.length} ${plural(m.image_pages.length, "strane", "stranách", "stranách")})`;
+    const gemini = App.settings?.keys?.gemini?.set;
+    $("#pdf-box-note").textContent = !gemini
+      ? "Obrázky a skeny vie čítať len Gemini. Nastav si bezplatný kľúč v nastaveniach AI, ostatné AI použijú len text."
+      : m.scanned
+        ? "Tento dokument je sken bez textu, prečítať ho vie len Gemini."
+        : "Gemini dostane celé PDF a z obrázkov vie robiť aj otázky. Ostatné AI použijú len text.";
+    $("#use-pdf").disabled = !!m.scanned;
+    if (m.scanned) $("#use-pdf").checked = true;
+  }
+
   async function upload(file) {
     if (!file) return;
     setInfo(`Načítavam ${file.name}…`);
+    App.material = null;
+    showPdfBox();
     const fd = new FormData();
     fd.append("file", file);
     try {
@@ -122,8 +143,14 @@ const Builder = (() => {
       if (!res.ok) throw new Error(data.detail || "Súbor sa nepodarilo prečítať.");
       $("#text").value = data.text;
       App.sourceName = data.filename;
+      App.material = data.material_id ? {
+        id: data.material_id, pages: data.pages, images: data.images,
+        image_pages: data.image_pages, scanned: data.scanned,
+      } : null;
       setInfo(`${data.filename}: ${data.pages ? `${data.pages} ${plural(data.pages, "strana", "strany", "strán")}, ` : ""}` +
-        `${data.chars.toLocaleString("sk")} znakov` + (data.truncated ? " (príliš dlhé, použije sa začiatok)" : ""), "ok");
+        (data.scanned ? "naskenované strany bez textu" : `${data.chars.toLocaleString("sk")} znakov`) +
+        (data.truncated ? " (príliš dlhé, použije sa začiatok)" : ""), "ok");
+      showPdfBox();
     } catch (err) {
       setInfo(err.message, "err");
     }
@@ -135,7 +162,8 @@ const Builder = (() => {
     if (busy) return;
     const text = $("#text").value.trim();
     const status = $("#create-status");
-    if (text.length < 50) {
+    const scanned = App.material?.scanned;
+    if (text.length < 50 && !scanned) {
       status.hidden = false;
       status.innerHTML = `<p class="error">Najprv nahraj súbor alebo vlož aspoň pár viet textu.</p>`;
       $("#text").focus();
@@ -152,7 +180,9 @@ const Builder = (() => {
       <div class="sheet loading-card" role="status">
         <svg class="pencil" viewBox="0 0 34 34" aria-hidden="true"><path d="M4 26c5-8 8 4 13-4s7 3 13-6" fill="none" stroke="#2f5d50" stroke-width="2.4" stroke-linecap="round"/></svg>
         <div><b>${esc(PROVIDER_LABEL[provider] || "AI")} pripravuje ${what}…</b>
-        <div class="muted small" id="elapsed">${slow ? "Lokálna AI môže na bežnom notebooku potrebovať aj minútu." : "Zvyčajne to trvá 5 až 30 sekúnd."}</div></div>
+        <div class="muted small" id="elapsed">${slow ? "Lokálna AI môže na bežnom notebooku potrebovať aj minútu."
+          : App.material && $("#use-pdf").checked && !$("#pdf-box").hidden ? "Číta celé PDF aj s obrázkami, môže to trvať do minúty."
+          : "Zvyčajne to trvá 5 až 30 sekúnd."}</div></div>
       </div>`;
     const t0 = Date.now();
     const tick = setInterval(() => {
@@ -162,11 +192,12 @@ const Builder = (() => {
 
     try {
       const result = await api("/api/generate", {
-        body: { text, mode: App.mode, options: options(), source_name: App.sourceName },
+        body: { text, mode: App.mode, options: options(), source_name: App.sourceName,
+                material_id: App.material?.id || null, use_pdf: $("#use-pdf").checked },
       });
       status.hidden = true;
       App.current = { id: result.id, title: result.library_title || MODE_LABEL[App.mode], text,
-                      result, sourceName: App.sourceName };
+                      result, sourceName: App.sourceName, materialId: result.material_id };
       Library.refresh();
       Settings.load().catch(() => {});  // poradie AI sa mohlo zmeniť (circuit breaker)
       Session.open(App.current);
@@ -180,10 +211,19 @@ const Builder = (() => {
     }
   }
 
-  function loadMaterial(text, sourceName) {
+  async function loadMaterial(text, sourceName, materialId) {
     $("#text").value = text || "";
     App.sourceName = sourceName || null;
+    App.material = null;
+    showPdfBox();
     describeText();
+    if (materialId) {
+      try {
+        const m = await api(`/api/materials/${materialId}`);
+        App.material = { id: m.id, pages: m.pages, images: m.images, image_pages: m.image_pages, scanned: m.scanned };
+        showPdfBox();
+      } catch { /* PDF už nie je k dispozícii → len text */ }
+    }
   }
 
   function init() {
@@ -199,7 +239,7 @@ const Builder = (() => {
     ["dragleave", "drop"].forEach((ev) => drop.addEventListener(ev, () => drop.classList.remove("over")));
     drop.addEventListener("drop", (e) => { e.preventDefault(); if (e.dataTransfer.files[0]) upload(e.dataTransfer.files[0]); });
     $("#text").addEventListener("input", () => {
-      if (!$("#text").value.trim()) App.sourceName = null;
+      if (!$("#text").value.trim()) { App.sourceName = null; App.material = null; showPdfBox(); }
       describeText();
     });
 
@@ -207,5 +247,5 @@ const Builder = (() => {
     sync();
   }
 
-  return { init, runSettings, loadMaterial, setMode };
+  return { init, runSettings, loadMaterial, setMode, showPdfBox };
 })();

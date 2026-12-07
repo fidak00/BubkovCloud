@@ -10,17 +10,26 @@ v natívnom okne cez pywebview – bez prehliadača a bez terminálu.
 from __future__ import annotations
 
 import json
+import os
 import socket
 import sys
+import tempfile
 import threading
 import time
 import urllib.request
 from pathlib import Path
 
-import uvicorn
+if "--selftest" in sys.argv:
+    # selftest beží v izolovanom priečinku a bez AI (žiadne skutočné kľúče ani Ollama)
+    os.environ["STUDIJNY_PARTAK_HOME"] = tempfile.mkdtemp(prefix="partak-selftest-")
+    os.environ["OLLAMA_HOST"] = "127.0.0.1:9"
+    for _key in ("GEMINI_API_KEY", "GROQ_API_KEY", "ANTHROPIC_API_KEY"):
+        os.environ.pop(_key, None)
 
-from app.config import CONFIG_DIR
-from app.main import app
+import uvicorn  # noqa: E402
+
+from app.config import CONFIG_DIR  # noqa: E402
+from app.main import app  # noqa: E402
 
 APP_NAME = "AI študijný parťák"
 PREFERRED_PORT = 47821  # pevný port → localStorage (nastavenia okna) prežije reštart
@@ -77,8 +86,23 @@ def _selftest() -> int:
         headers={"Content-Type": "application/json"},
     )
     quiz = json.loads(urllib.request.urlopen(req, timeout=60).read())
+
+    # PDF: uloženie + vykreslenie strany (overí, že je pribalené pdfium a Pillow)
+    import io
+
+    from pypdf import PdfWriter
+
+    from app import materials
+
+    buf = io.BytesIO()
+    writer = PdfWriter()
+    writer.add_blank_page(300, 400)
+    writer.write(buf)
+    material = materials.save_pdf(buf.getvalue(), "selftest.pdf")
+    png = urllib.request.urlopen(f"{url}/api/materials/{material['id']}/pages/1.png?w=200").read()
+
     ok = ("Študijný parťák" in body and "const Quiz" in js and len(katex) > 100_000
-          and len(quiz["questions"]) > 0)
+          and len(quiz["questions"]) > 0 and png[:4] == b"\x89PNG")
     server.should_exit = True
     print("SELFTEST", "OK" if ok else "FAIL", url)
     return 0 if ok else 1

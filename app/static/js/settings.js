@@ -9,6 +9,7 @@ const Settings = (() => {
 
   function apply(s) {
     App.settings = s;
+    if (typeof Builder !== "undefined") Builder.showPdfBox();
     const p = s.active_provider;
     const name = PROVIDER_LABEL[p];
 

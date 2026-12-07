@@ -35,7 +35,7 @@ def client(monkeypatch, tmp_path):
 
 def test_health(client):
     assert client.get("/api/health").json() == {
-        "ok": True, "version": "1.1.0", "demo_mode": True, "provider": "demo", "model": None}
+        "ok": True, "version": "1.2.0", "demo_mode": True, "provider": "demo", "model": None}
 
 
 def test_index(client):
@@ -87,9 +87,9 @@ def test_extract_empty_pdf(client):
     w = PdfWriter()
     w.add_blank_page(200, 200)
     w.write(buf)
-    r = client.post("/api/extract", files={"file": ("sken.pdf", buf.getvalue(), "application/pdf")})
+    r = client.post("/api/extract", files={"file": ("prazdne.pdf", buf.getvalue(), "application/pdf")})
     assert r.status_code == 400
-    assert "OCR" in r.json()["detail"]
+    assert "málo textu" in r.json()["detail"]
 
 
 def test_parse_json_strips_markdown():
@@ -482,7 +482,7 @@ def test_options_are_clamped_and_reach_the_prompt(client, fake_cloud, monkeypatc
     assert data["options"] == {"types": ["numeric", "truefalse"], "count": 40, "difficulty": "hard",
                                "choices": 5, "focus": "Calvinov cyklus"}
     prompt = fake_cloud["calls"][0][2]["messages"][1]["content"]
-    assert "presne 40 otázkami" in prompt and "Calvinov cyklus" in prompt
+    assert "test s 40 otázkami" in prompt and "Calvinov cyklus" in prompt
     assert "numeric" in prompt and "truefalse" in prompt and "ťažká" in prompt
 
 
@@ -570,3 +570,199 @@ def test_ai_title_is_used_in_library(client, fake_cloud, monkeypatch):
     data = client.post("/api/generate", json={"text": SAMPLE, "mode": "quiz"}).json()
     assert data["library_title"] == "Newtonove zákony"
     assert client.get("/api/library").json()[0]["title"] == "Newtonove zákony"
+
+
+
+# ------------------------------------------------------------ PDF s obrázkami a skeny
+def _make_pdf(text_pages: list[str], image_on: set[int] = frozenset()) -> bytes:
+    """PDF so stranami textu; na vybrané strany pridá obrázok (graf)."""
+    from PIL import Image, ImageDraw
+    from reportlab.lib.pagesizes import A4
+    from reportlab.lib.utils import ImageReader
+    from reportlab.pdfgen import canvas
+
+    img = Image.new("RGB", (400, 300), "white")
+    d = ImageDraw.Draw(img)
+    d.line([(20, 280), (380, 20)], fill="black", width=4)  # „graf“ priamka
+    buf = io.BytesIO()
+    c = canvas.Canvas(buf, pagesize=A4)
+    for i, text in enumerate(text_pages, start=1):
+        y = 800
+        for line in text.split("\n"):
+            c.drawString(50, y, line)
+            y -= 16
+        if i in image_on:
+            c.drawImage(ImageReader(img), 100, 300, width=300, height=225)
+        c.showPage()
+    c.save()
+    return buf.getvalue()
+
+
+def _make_scan_pdf(pages: int = 2) -> bytes:
+    from PIL import Image, ImageDraw
+
+    imgs = []
+    for i in range(pages):
+        im = Image.new("RGB", (600, 800), "white")
+        ImageDraw.Draw(im).text((40, 40), f"Naskenovana strana {i + 1}", fill="black")
+        imgs.append(im)
+    buf = io.BytesIO()
+    imgs[0].save(buf, format="PDF", save_all=True, append_images=imgs[1:])
+    return buf.getvalue()
+
+
+PAGE_TEXT = ("Polovodice su latky, ktorych vodivost rastie s teplotou.\n"
+             "Dotovanie primesami zvysuje koncentraciu volnych nosicov naboja.\n"
+             "Elektrony mozu preskocit z valencneho pasma do vodivostneho pasma.")
+
+
+def test_pdf_with_images_is_stored_and_rendered(client):
+    pdf = _make_pdf([PAGE_TEXT, PAGE_TEXT + "\nGraf zavislosti odporu od teploty."], image_on={2})
+    r = client.post("/api/extract", files={"file": ("Elektrika.pdf", pdf, "application/pdf")}).json()
+    assert r["pages"] == 2 and r["images"] == 1 and r["image_pages"] == [2] and r["scanned"] is False
+    assert r["material_id"] and "[strana 2]" in r["text"]
+    png = client.get(f"/api/materials/{r['material_id']}/pages/2.png?w=400")
+    assert png.status_code == 200 and png.content[:4] == b"\x89PNG"
+    assert client.get(f"/api/materials/{r['material_id']}/pages/9.png").status_code == 404
+    # výrez len obrázka je menší ako celá strana
+    from PIL import Image
+    full = Image.open(io.BytesIO(png.content))
+    crop = client.get(f"/api/materials/{r['material_id']}/pages/2.png?w=400&crop=1")
+    cut = Image.open(io.BytesIO(crop.content))
+    assert crop.status_code == 200 and cut.height < full.height * 0.6
+    assert client.get(f"/api/materials/{r['material_id']}").json()["images"] == 1
+    assert client.get("/api/materials/zly/pages/1.png").status_code == 404
+    # rovnaké PDF druhýkrát → rovnaký materiál
+    again = client.post("/api/extract", files={"file": ("kopia.pdf", pdf, "application/pdf")}).json()
+    assert again["material_id"] == r["material_id"] and again["filename"] == "kopia.pdf"
+
+
+def test_gemini_gets_pdf_with_images(client, fake_cloud, monkeypatch):
+    monkeypatch.setenv("GEMINI_API_KEY", "AIza-test")
+    pdf = _make_pdf([PAGE_TEXT * 3], image_on={1})
+    ex = client.post("/api/extract", files={"file": ("Elektrika.pdf", pdf, "application/pdf")}).json()
+    data = client.post("/api/generate", json={"text": ex["text"], "mode": "quiz",
+                                               "material_id": ex["material_id"]}).json()
+    assert data["used_pdf"] is True and data["material_id"] == ex["material_id"]
+    body = [c for c in fake_cloud["calls"] if c[1].endswith(":generateContent")][0][2]
+    parts = body["contents"][0]["parts"]
+    assert parts[0]["inlineData"]["mimeType"] == "application/pdf"
+    assert "obrázky" in parts[1]["text"] and "<material>" not in parts[1]["text"]
+    full = client.get(f"/api/library/{data['id']}").json()
+    assert full["material_id"] == ex["material_id"]
+
+
+def test_text_only_pdf_is_sent_as_text(client, fake_cloud, monkeypatch):
+    monkeypatch.setenv("GEMINI_API_KEY", "AIza-test")
+    ex = client.post("/api/extract", files={"file": ("text.pdf", _make_pdf([PAGE_TEXT * 3]), "application/pdf")}).json()
+    data = client.post("/api/generate", json={"text": ex["text"], "mode": "quiz",
+                                               "material_id": ex["material_id"]}).json()
+    assert data["used_pdf"] is False
+
+
+def test_scanned_pdf_needs_gemini(client, fake_cloud, monkeypatch):
+    ex = client.post("/api/extract", files={"file": ("sken.pdf", _make_scan_pdf(), "application/pdf")}).json()
+    assert ex["scanned"] is True and ex["chars"] == 0
+    monkeypatch.setenv("GROQ_API_KEY", "gsk_test")
+    r = client.post("/api/generate", json={"text": "", "mode": "quiz", "material_id": ex["material_id"]})
+    assert r.status_code == 502 and "len Gemini" in r.json()["detail"]
+    monkeypatch.setenv("GEMINI_API_KEY", "AIza-test")
+    data = client.post("/api/generate", json={"text": "", "mode": "quiz", "material_id": ex["material_id"]}).json()
+    assert data["provider"] == "gemini" and data["used_pdf"] is True
+    assert client.post("/api/generate", json={"text": "", "mode": "quiz"}).status_code == 422
+
+
+# ------------------------------------------------------------ halucinácie
+MATERIAL = ("Polovodiče sú látky, ktorých elektrická vodivosť rastie s teplotou. " * 6 +
+            "Dotovanie prímesami zvyšuje koncentráciu voľných nosičov náboja v polovodiči. " * 3 +
+            "Elektróny môžu preskočiť z valenčného pásma do vodivostného pásma, ak získajú energiu. " * 3)
+
+
+def _q(question, source, **kw):
+    return {"type": "single", "question": question, "options": ["a", "b", "c", "d"], "correct": [0],
+            "explanation": "x", "source": source, **kw}
+
+
+def test_hallucinated_questions_are_dropped(client, fake_cloud, monkeypatch):
+    monkeypatch.setenv("GROQ_API_KEY", "gsk_test")
+    fake_cloud["groq_reply"] = json.dumps({"title": "Polovodiče", "questions": [
+        _q("Čo zvyšuje koncentráciu nosičov?", "Dotovanie prímesami zvyšuje koncentráciu voľných nosičov náboja"),
+        _q("Ako sa mení vodivosť?", "elektrická vodivosť rastie s teplotou"),
+        _q("Kedy elektrón preskočí?", "Elektróny môžu preskočiť z valenčného pásma do vodivostného pásma"),
+        _q("Čo je polovodič?", "Polovodiče sú látky, ktorých elektrická vodivosť rastie s teplotou"),
+        _q("Kto objavil tranzistor?", "Tranzistor objavili Bardeen, Brattain a Shockley v roku 1947 v Bellových laboratóriách."),
+    ]})
+    data = client.post("/api/generate", json={"text": MATERIAL, "mode": "quiz"}).json()
+    assert [q["question"] for q in data["questions"]] == [
+        "Čo zvyšuje koncentráciu nosičov?", "Ako sa mení vodivosť?", "Kedy elektrón preskočí?", "Čo je polovodič?"]
+    assert data["grounding"] == {"checked": True, "dropped": 1, "unverified": 0}
+
+
+def test_questions_are_flagged_not_dropped_when_most_fail(client, fake_cloud, monkeypatch):
+    monkeypatch.setenv("GROQ_API_KEY", "gsk_test")
+    fake_cloud["groq_reply"] = json.dumps({"questions": [
+        _q("Otázka 1?", "Úplne iná veta o rybách v Dunaji a ich migrácii."),
+        _q("Otázka 2?", "Ďalšia vymyslená veta o planétach a hviezdach."),
+        _q("Otázka 3?", "Dotovanie prímesami zvyšuje koncentráciu voľných nosičov náboja"),
+    ]})
+    data = client.post("/api/generate", json={"text": MATERIAL, "mode": "quiz"}).json()
+    assert len(data["questions"]) == 3
+    assert [q.get("unverified", False) for q in data["questions"]] == [True, True, False]
+
+
+def test_numeric_answer_is_recalculated(client, fake_cloud, monkeypatch):
+    monkeypatch.setenv("GROQ_API_KEY", "gsk_test")
+    fake_cloud["groq_reply"] = json.dumps({"questions": [{
+        "type": "numeric", "question": "Teleso $m = 2$ kg má rýchlosť 3 m/s. Kinetická energia?",
+        "answer_value": 18, "unit": "J", "calc": "0.5 * 2 * 3**2", "explanation": "x",
+        "source": "Dotovanie prímesami zvyšuje koncentráciu voľných nosičov náboja"}]})
+    q = client.post("/api/generate", json={"text": MATERIAL, "mode": "quiz"}).json()["questions"][0]
+    assert q["answer_value"] == 9.0 and q["corrected"] is True and q["verified"] is True
+
+
+def test_meta_phrases_are_removed(client, fake_cloud, monkeypatch):
+    monkeypatch.setenv("GROQ_API_KEY", "gsk_test")
+    fake_cloud["groq_reply"] = json.dumps({"questions": [
+        _q("Akým spôsobom možno podľa poskytnutého textu zabezpečiť preskakovanie elektrónov?",
+           "Elektróny môžu preskočiť z valenčného pásma do vodivostného pásma"),
+        _q("Podľa textu, čo je polovodič?", "Polovodiče sú látky, ktorých elektrická vodivosť rastie s teplotou")]})
+    qs = client.post("/api/generate", json={"text": MATERIAL, "mode": "quiz"}).json()["questions"]
+    assert qs[0]["question"] == "Akým spôsobom možno zabezpečiť preskakovanie elektrónov?"
+    assert qs[1]["question"] == "Čo je polovodič?"
+
+
+def test_prompt_forbids_meta_references_and_asks_for_sources():
+    from app.prompts import build_task, parse_options
+
+    task = build_task("quiz", parse_options("quiz", {"types": ["single", "numeric"]}))
+    assert "podľa textu" in task and "NIKDY" in task
+    assert '"source"' in task and '"calc"' in task
+    assert '"page"' not in task  # strany len pri PDF
+    assert '"page"' in build_task("quiz", parse_options("quiz", {}), pdf=True)
+
+
+def test_limited_providers_see_whole_document(client, fake_cloud, monkeypatch):
+    monkeypatch.setenv("GROQ_API_KEY", "gsk_test")
+    long = "\n\n".join(f"Kapitola {i}. " + "Obsah kapitoly o polovodičoch a ich vlastnostiach. " * 8 for i in range(1, 60))
+    client.post("/api/generate", json={"text": long, "mode": "quiz"})
+    sent = fake_cloud["calls"][-1][2]["messages"][1]["content"]
+    assert "Kapitola 1." in sent and ("Kapitola 58." in sent or "Kapitola 59." in sent) and "[…]" in sent
+
+
+def test_safe_eval_blocks_code():
+    from app.prompts import safe_eval
+
+    assert safe_eval("sqrt(2 * 9.81 * 20)") == pytest.approx(19.809, rel=1e-3)
+    assert safe_eval("2^3") == 8 and safe_eval("radians(180)") == pytest.approx(3.14159, rel=1e-4)
+    for bad in ["__import__('os').system('ls')", "open('x')", "(1).__class__", "10**10000", "1/0", "x + 1"]:
+        assert safe_eval(bad) is None
+
+
+def test_bad_options_are_cleaned():
+    from app.prompts import normalize_question
+
+    q = normalize_question({"type": "single", "question": "X?", "options": ["jedna", "dva", "Všetky uvedené", "jedna"],
+                            "correct": [1]})
+    assert q["options"] == ["jedna", "dva"] and q["correct"] == [1]
+    assert normalize_question({"type": "single", "question": "X?", "options": ["A", "a", "b"], "correct": [0]}) is None
+    assert normalize_question({"type": "multi", "question": "X?", "options": ["a", "b"], "correct": [0, 1]}) is None

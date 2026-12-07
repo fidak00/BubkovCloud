@@ -100,7 +100,7 @@ def chat(model: str, system: str, user: str, schema: dict) -> str:
         "stream": False,
         "format": schema,  # štruktúrovaný výstup – vždy platný JSON
         "think": False,    # bez „premýšľania“ – rýchlejšie
-        "options": {"temperature": 0.3, "num_ctx": 16384},
+        "options": {"temperature": 0.2, "num_ctx": 16384},
         "keep_alive": "15m",
     }
     try:

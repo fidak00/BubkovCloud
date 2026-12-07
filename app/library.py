@@ -43,7 +43,8 @@ def make_title(result: dict, source_name: str | None, text: str) -> str:
     return (first[:60] + "…") if len(first) > 60 else first or "Bez názvu"
 
 
-def save(result: dict, text: str, source_name: str | None = None) -> str:
+def save(result: dict, text: str, source_name: str | None = None,
+         material_id: str | None = None) -> str:
     item_id = uuid.uuid4().hex
     entry = {
         "id": item_id,
@@ -51,6 +52,7 @@ def save(result: dict, text: str, source_name: str | None = None) -> str:
         "mode": result.get("mode"),
         "created": time.time(),
         "source_name": source_name,
+        "material_id": material_id,
         "text": text,
         "result": result,
         "attempts": [],
@@ -103,7 +105,7 @@ def delete(item_id: str) -> None:
 
 def add_attempt(item_id: str, score: float, total: int, seconds: int | None = None) -> dict:
     entry = get(item_id)
-    percent = round(100 * score / total) if total else 0
+    percent = int(100 * score / total) if total else 0  # nadol, ako pri známke
     entry.setdefault("attempts", []).append(
         {"at": time.time(), "score": score, "total": total, "percent": percent, "seconds": seconds})
     entry["attempts"] = entry["attempts"][-MAX_ATTEMPTS:]
