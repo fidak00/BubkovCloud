@@ -90,8 +90,9 @@ jobs:
       - uses: softprops/action-gh-release@v2
         with:
           files: "*.zip"
-          # zatiaľ pre-release; stabilné vydanie = zmeň na false
-          prerelease: true
+          # v1.1.0 = normálny release, v1.2.0-beta (s pomlčkou) = pre-release
+          prerelease: ${{ contains(github.ref_name, '-') }}
+          make_latest: ${{ !contains(github.ref_name, '-') }}
           name: AI študijný parťák ${{ github.ref_name }}
           body: |
             Desktopová appka, ktorá z prednášky (PDF/text) vytvorí **zhrnutie, kartičky a test**.
