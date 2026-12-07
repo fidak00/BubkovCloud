@@ -373,13 +373,51 @@ def fix_json_escapes(raw: str) -> str:
     return "".join(out)
 
 
+def salvage_json(raw: str) -> str | None:
+    """Useknutá odpoveď (limit dĺžky) → ponechá všetky celé položky zoznamu a JSON uzavrie."""
+    stack: list[str] = []
+    in_str = esc = False
+    last_ok: tuple[int, list[str]] | None = None
+    for i, ch in enumerate(raw):
+        if in_str:
+            if esc:
+                esc = False
+            elif ch == "\\":
+                esc = True
+            elif ch == '"':
+                in_str = False
+            continue
+        if ch == '"':
+            in_str = True
+        elif ch in "{[":
+            stack.append(ch)
+        elif ch in "}]":
+            if not stack:
+                break
+            stack.pop()
+            if ch == "}" and stack and stack[-1] == "[":  # skončil celý prvok zoznamu
+                last_ok = (i, list(stack))
+    if not last_ok or not stack:
+        return None
+    i, open_ = last_ok
+    return raw[: i + 1] + "".join("}" if c == "{" else "]" for c in reversed(open_))
+
+
 def parse_json(raw: str) -> dict:
     raw = (raw or "").strip()
     raw = re.sub(r"^```(?:json)?\s*|\s*```$", "", raw)
-    match = re.search(r"\{.*\}", raw, re.DOTALL)
-    if match:
-        raw = match.group(0)
-    for candidate in (fix_json_escapes(raw), raw):
+    start = raw.find("{")
+    if start > 0:
+        raw = raw[start:]
+    end = raw.rfind("}")
+    candidates = []
+    for base in (raw[: end + 1] if end >= 0 else raw, raw):
+        fixed = fix_json_escapes(base)
+        candidates += [fixed, base]
+    salvaged = salvage_json(fix_json_escapes(raw))
+    if salvaged:
+        candidates.append(salvaged)
+    for candidate in candidates:
         try:
             data = json.loads(candidate)
             if isinstance(data, dict):
@@ -438,13 +476,24 @@ def safe_eval(expr: str) -> float | None:
 
 # ---------------------------------------------------------------- kontrola a úprava odpovedí
 def _str(v) -> str:
-    return v.strip() if isinstance(v, str) else ("" if v is None else str(v).strip())
+    """Text z hodnoty od AI; zoznamy, slovníky a pod. → prázdny reťazec."""
+    if isinstance(v, str):
+        return v.strip()
+    if isinstance(v, bool) or v is None:
+        return ""
+    if isinstance(v, (int, float)) and math.isfinite(v):
+        return str(v)
+    return ""
+
+
+def _list(v) -> list:
+    return v if isinstance(v, list) else []
 
 
 def _strs(v) -> list[str]:
     if isinstance(v, str):
         v = [v]
-    return [s for s in (_str(x) for x in (v or [])) if s]
+    return [s for s in (_str(x) for x in _list(v)) if s]
 
 
 def _number(v) -> float | None:
@@ -463,7 +512,7 @@ def _indices(v, n: int) -> list[int]:
     if isinstance(v, (int, str)) and not isinstance(v, bool):
         v = [v]
     out = []
-    for x in v or []:
+    for x in _list(v):
         try:
             k = int(x)
         except (TypeError, ValueError):
@@ -517,7 +566,7 @@ def normalize_question(q: dict) -> dict | None:
     question = clean_question(_str(q.get("question")))
     if not question:
         return None
-    t = q.get("type")
+    t = q.get("type") if isinstance(q.get("type"), str) else None
     options = _strs(q.get("options"))
     correct = q.get("correct", q.get("answer"))
     if t not in QUESTION_TYPES:  # starší formát / chýbajúci typ
@@ -601,24 +650,24 @@ def validate(mode: str, data: dict) -> dict:
     if mode == "summary":
         sections = [
             {"heading": _str(s.get("heading")), "points": _strs(s.get("points"))}
-            for s in data.get("sections") or [] if isinstance(s, dict)
+            for s in _list(data.get("sections")) if isinstance(s, dict)
         ]
         return {
             "title": _str(data.get("title")) or "Zhrnutie",
             "sections": [s for s in sections if s["heading"] or s["points"]],
             "key_terms": [
                 {"term": _str(t.get("term")), "definition": _str(t.get("definition"))}
-                for t in data.get("key_terms") or [] if isinstance(t, dict) and _str(t.get("term"))
+                for t in _list(data.get("key_terms")) if isinstance(t, dict) and _str(t.get("term"))
             ],
             "formulas": [
                 {"name": _str(f.get("name")), "formula": _str(f.get("formula")).strip("$ "),
                  "meaning": _str(f.get("meaning"))}
-                for f in data.get("formulas") or [] if isinstance(f, dict) and _str(f.get("formula"))
+                for f in _list(data.get("formulas")) if isinstance(f, dict) and _str(f.get("formula"))
             ],
         }
     if mode == "flashcards":
         cards, seen = [], set()
-        for c in data.get("cards") or []:
+        for c in _list(data.get("cards")):
             if not isinstance(c, dict):
                 continue
             front, back = clean_question(_str(c.get("front"))), _str(c.get("back"))
@@ -629,7 +678,7 @@ def validate(mode: str, data: dict) -> dict:
         return {"title": _str(data.get("title"))[:80], "cards": cards}
     if mode == "quiz":
         qs, seen = [], set()
-        for raw in data.get("questions") or []:
+        for raw in _list(data.get("questions")):
             q = normalize_question(raw)
             if not q:
                 continue

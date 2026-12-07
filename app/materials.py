@@ -55,12 +55,12 @@ def _count_images(page) -> int:
                 elif subtype == "/Form":
                     total += walk(obj.get("/Resources"), depth + 1)
             return total
-        except Exception:  # noqa: BLE001 – poškodené PDF nesmie zhodiť nahratie
+        except Exception:
             return 0
 
     try:
         return walk(page.get("/Resources"))
-    except Exception:  # noqa: BLE001
+    except Exception:
         return 0
 
 
@@ -70,7 +70,7 @@ def analyze(data: bytes) -> dict:
     for n, page in enumerate(reader.pages, start=1):
         try:
             text = (page.extract_text() or "").strip()
-        except Exception:  # noqa: BLE001
+        except Exception:
             text = ""
         count = _count_images(page)
         images += count
@@ -137,7 +137,7 @@ def _figure_box(page) -> tuple[float, float, float, float] | None:
             left, bottom, right, top = obj.get_bounds()
             if (right - left) * (top - bottom) >= 48 * 48:  # ignoruj ikonky a linky
                 boxes.append((left, bottom, right, top))
-    except Exception:  # noqa: BLE001
+    except Exception:
         return None
     if not boxes:
         return None

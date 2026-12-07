@@ -26,8 +26,10 @@ _gemini_cache: dict[str, tuple[float, list[str]]] = {}
 
 GROQ_URL = "https://api.groq.com/openai/v1/chat/completions"
 GROQ_MODEL = os.getenv("GROQ_MODEL", "openai/gpt-oss-120b")
-# bezplatný Groq má limit ~8 000 tokenov/min → kratší vstup
+# bezplatný Groq má limit 8 000 tokenov za minútu – a do neho sa počíta vstup
+# AJ maximálna dĺžka odpovede (max_completion_tokens); rozpočet ráta ai.groq_budget()
 GROQ_MAX_CHARS = 12_000
+GROQ_TPM = int(os.getenv("GROQ_TPM", "8000"))
 
 CLAUDE_MODELS = [
     {"id": "claude-haiku-5-5", "label": "Haiku 5.5 – lacný a rýchly (~0,002 $ za test)"},
@@ -38,6 +40,15 @@ CLAUDE_MAX_CHARS = 120_000
 
 class RateLimited(ValueError):
     """Poskytovateľ odmietol požiadavku kvôli limitu."""
+
+
+class TooLarge(RateLimited):
+    """Požiadavka je na limit tokenov príliš veľká (dá sa skúsiť s kratším textom)."""
+
+    def __init__(self, message: str, requested: int | None = None, limit: int | None = None):
+        super().__init__(message)
+        self.requested = requested
+        self.limit = limit
 
 
 def _client(timeout: float = 120.0) -> httpx.Client:
@@ -183,13 +194,13 @@ def gemini(key: str, system: str, user: str, pdf: bytes | None = None) -> tuple[
 
 
 # ---------------------------------------------------------------- Groq
-def groq(key: str, system: str, user: str) -> tuple[str, str]:
+def groq(key: str, system: str, user: str, max_tokens: int = 4000) -> tuple[str, str]:
     payload = {
         "model": GROQ_MODEL,
         "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}],
         "response_format": {"type": "json_object"},
         "temperature": 0.2,
-        "max_completion_tokens": 6000,
+        "max_completion_tokens": max_tokens,
         "reasoning_effort": "low",
         "include_reasoning": False,
     }
@@ -202,8 +213,12 @@ def groq(key: str, system: str, user: str) -> tuple[str, str]:
                 for k in ("reasoning_effort", "include_reasoning"):
                     payload.pop(k)
                 r = c.post(GROQ_URL, json=payload, headers=headers)
-            if r.status_code == 413:
-                raise RateLimited("text je na bezplatný limit príliš dlhý")
+            msg = _error_message(r) if r.status_code >= 400 else ""
+            if r.status_code == 413 or (r.status_code == 429 and "too large" in msg.lower()):
+                m = re.search(r"Limit (\d+), Requested (\d+)", msg)
+                raise TooLarge("text je na bezplatný limit príliš dlhý",
+                               requested=int(m.group(2)) if m else None,
+                               limit=int(m.group(1)) if m else None)
             if r.status_code == 400:
                 # JSON režim odmietol odpoveď (často LaTeX so spätnými lomkami) –
                 # Groq ju vráti vo „failed_generation“, opravíme ju sami

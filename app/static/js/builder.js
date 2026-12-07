@@ -147,7 +147,8 @@ const Builder = (() => {
         id: data.material_id, pages: data.pages, images: data.images,
         image_pages: data.image_pages, scanned: data.scanned,
       } : null;
-      setInfo(`${data.filename}: ${data.pages ? `${data.pages} ${plural(data.pages, "strana", "strany", "strán")}, ` : ""}` +
+      const unit = /\.pptx$/i.test(data.filename) ? ["snímka", "snímky", "snímok"] : ["strana", "strany", "strán"];
+      setInfo(`${data.filename}: ${data.pages ? `${data.pages} ${plural(data.pages, ...unit)}, ` : ""}` +
         (data.scanned ? "naskenované strany bez textu" : `${data.chars.toLocaleString("sk")} znakov`) +
         (data.truncated ? " (príliš dlhé, použije sa začiatok)" : ""), "ok");
       showPdfBox();
@@ -158,6 +159,7 @@ const Builder = (() => {
 
   // ---------- vytvorenie
   let busy = false;
+  let controller = null;
   async function create() {
     if (busy) return;
     const text = $("#text").value.trim();
@@ -183,7 +185,10 @@ const Builder = (() => {
         <div class="muted small" id="elapsed">${slow ? "Lokálna AI môže na bežnom notebooku potrebovať aj minútu."
           : App.material && $("#use-pdf").checked && !$("#pdf-box").hidden ? "Číta celé PDF aj s obrázkami, môže to trvať do minúty."
           : "Zvyčajne to trvá 5 až 30 sekúnd."}</div></div>
+        <button class="ghost" id="cancel-create">Zrušiť</button>
       </div>`;
+    controller = new AbortController();
+    $("#cancel-create").onclick = () => controller.abort();
     const t0 = Date.now();
     const tick = setInterval(() => {
       const el = $("#elapsed");
@@ -194,6 +199,7 @@ const Builder = (() => {
       const result = await api("/api/generate", {
         body: { text, mode: App.mode, options: options(), source_name: App.sourceName,
                 material_id: App.material?.id || null, use_pdf: $("#use-pdf").checked },
+        signal: controller.signal,
       });
       status.hidden = true;
       App.current = { id: result.id, title: result.library_title || MODE_LABEL[App.mode], text,
@@ -202,8 +208,12 @@ const Builder = (() => {
       Settings.load().catch(() => {});  // poradie AI sa mohlo zmeniť (circuit breaker)
       Session.open(App.current);
     } catch (err) {
-      status.innerHTML = `<p class="error"><b>Nepodarilo sa to.</b> ${esc(err.message)}<br>
-        Skús to znova, zmeň AI v nastaveniach alebo skontroluj internet.</p>`;
+      if (err.name === "AbortError") {
+        status.hidden = true;  // používateľ zrušil
+      } else {
+        status.innerHTML = `<p class="error"><b>Nepodarilo sa to.</b> ${esc(err.message)}<br>
+          Skús to znova, zmeň AI v nastaveniach alebo skontroluj internet.</p>`;
+      }
     } finally {
       clearInterval(tick);
       btn.disabled = false;
@@ -233,7 +243,10 @@ const Builder = (() => {
     $("#create-btn").onclick = create;
 
     const drop = $("#drop");
-    $("#file").addEventListener("change", (e) => upload(e.target.files[0]));
+    $("#file").addEventListener("change", (e) => {
+      upload(e.target.files[0]);
+      e.target.value = ""; // aby šlo ten istý súbor nahrať znova (po úprave)
+    });
     ["dragover", "dragenter"].forEach((ev) =>
       drop.addEventListener(ev, (e) => { e.preventDefault(); drop.classList.add("over"); }));
     ["dragleave", "drop"].forEach((ev) => drop.addEventListener(ev, () => drop.classList.remove("over")));

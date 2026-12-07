@@ -36,10 +36,11 @@ def _count(result: dict) -> int:
 
 def make_title(result: dict, source_name: str | None, text: str) -> str:
     if source_name:
-        return re.sub(r"\.(pdf|txt|md)$", "", source_name, flags=re.I)[:80]
+        return re.sub(r"\.(pdf|txt|md|docx|pptx)$", "", source_name, flags=re.I)[:80]
     if result.get("title") and result.get("title") != "Zhrnutie":
         return result["title"][:80]
-    first = re.sub(r"\s+", " ", text).strip()
+    first = re.sub(r"\[(strana|snímka) \d+\]", " ", text)  # značky strán do názvu nepatria
+    first = re.sub(r"\s+", " ", first).strip()
     return (first[:60] + "…") if len(first) > 60 else first or "Bez názvu"
 
 
@@ -53,19 +54,36 @@ def save(result: dict, text: str, source_name: str | None = None,
         "created": time.time(),
         "source_name": source_name,
         "material_id": material_id,
-        "text": text,
         "result": result,
         "attempts": [],
     }
-    _path(item_id).write_text(json.dumps(entry, ensure_ascii=False), encoding="utf-8")
+    # text materiálu zvlášť – zoznam histórie potom nečíta megabajty textu
+    (_dir() / f"{item_id}.txt").write_text(text, encoding="utf-8")
+    _write(entry)
     return item_id
 
 
-def get(item_id: str) -> dict:
+def _write(entry: dict) -> None:
+    if "text" in entry:  # starší záznam s textom v JSON → presuň text do .txt (nestrať ho)
+        (_dir() / f"{entry['id']}.txt").write_text(entry["text"] or "", encoding="utf-8")
+    entry = {k: v for k, v in entry.items() if k != "text"}
+    _path(entry["id"]).write_text(json.dumps(entry, ensure_ascii=False), encoding="utf-8")
+
+
+def _load(item_id: str) -> dict:
     try:
         return json.loads(_path(item_id).read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError) as exc:
         raise KeyError(item_id) from exc
+
+
+def get(item_id: str) -> dict:
+    """Celý záznam aj s textom materiálu."""
+    entry = _load(item_id)
+    txt = _dir() / f"{item_id}.txt"
+    if "text" not in entry:  # staršie záznamy mali text priamo v JSON
+        entry["text"] = txt.read_text(encoding="utf-8") if txt.exists() else ""
+    return entry
 
 
 def summary(entry: dict) -> dict:
@@ -83,6 +101,7 @@ def summary(entry: dict) -> dict:
         "attempts": len(attempts),
         "best_percent": best,
         "last_percent": attempts[-1]["percent"] if attempts else None,
+        "history": [a["percent"] for a in attempts[-10:]],
     }
 
 
@@ -101,20 +120,21 @@ def delete(item_id: str) -> None:
     if not path.exists():
         raise KeyError(item_id)
     path.unlink()
+    (_dir() / f"{item_id}.txt").unlink(missing_ok=True)
 
 
 def add_attempt(item_id: str, score: float, total: int, seconds: int | None = None) -> dict:
-    entry = get(item_id)
+    entry = _load(item_id)
     percent = int(100 * score / total) if total else 0  # nadol, ako pri známke
     entry.setdefault("attempts", []).append(
         {"at": time.time(), "score": score, "total": total, "percent": percent, "seconds": seconds})
     entry["attempts"] = entry["attempts"][-MAX_ATTEMPTS:]
-    _path(item_id).write_text(json.dumps(entry, ensure_ascii=False), encoding="utf-8")
+    _write(entry)
     return summary(entry)
 
 
 def rename(item_id: str, title: str) -> dict:
-    entry = get(item_id)
+    entry = _load(item_id)
     entry["title"] = title.strip()[:80] or entry["title"]
-    _path(item_id).write_text(json.dumps(entry, ensure_ascii=False), encoding="utf-8")
+    _write(entry)
     return summary(entry)

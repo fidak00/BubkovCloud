@@ -26,10 +26,10 @@ if "--selftest" in sys.argv:
     for _key in ("GEMINI_API_KEY", "GROQ_API_KEY", "ANTHROPIC_API_KEY"):
         os.environ.pop(_key, None)
 
-import uvicorn  # noqa: E402
+import uvicorn
 
-from app.config import CONFIG_DIR  # noqa: E402
-from app.main import app  # noqa: E402
+from app.config import CONFIG_DIR
+from app.main import app
 
 APP_NAME = "AI študijný parťák"
 PREFERRED_PORT = 47821  # pevný port → localStorage (nastavenia okna) prežije reštart
@@ -69,7 +69,7 @@ def selftest() -> int:
     # v okennom režime by neodchytená výnimka otvorila chybové okno a CI by čakalo
     try:
         return _selftest()
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         print("SELFTEST FAIL", repr(exc))
         return 1
 

@@ -43,9 +43,9 @@
 
       <div class="sheet material">
         <label class="drop" id="drop">
-          <input type="file" id="file" accept=".pdf,.txt,.md" hidden />
+          <input type="file" id="file" accept=".pdf,.docx,.pptx,.txt,.md" hidden />
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 16V4m0 0l-4 4m4-4l4 4M5 14v4a2 2 0 002 2h10a2 2 0 002-2v-4" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
-          <span><b>Pretiahni sem PDF alebo TXT</b> alebo klikni a vyber súbor</span>
+          <span><b>Pretiahni sem PDF, Word, PowerPoint alebo TXT</b> alebo klikni a vyber súbor</span>
         </label>
         <textarea id="text" rows="7" placeholder="…alebo sem vlož text z prednášky, skrípt či poznámok"></textarea>
         <p id="info" class="info"></p>
@@ -196,7 +196,15 @@
       <div class="session-head">
         <button id="back-btn" class="ghost">‹ Späť</button>
         <div class="session-title">
-          <h1 id="session-title"></h1>
+          <div class="title-row">
+            <h1 id="session-title"></h1>
+            <button id="rename-btn" class="ghost small-btn" title="Premenovať">Premenovať</button>
+          </div>
+          <form id="rename-form" class="rename-form" hidden>
+            <input type="text" id="rename-input" maxlength="80" aria-label="Nový názov" />
+            <button type="submit" class="primary">Uložiť</button>
+            <button type="button" class="ghost" id="rename-cancel">Zrušiť</button>
+          </form>
           <p id="session-meta" class="session-meta"></p>
         </div>
       </div>

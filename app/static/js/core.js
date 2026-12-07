@@ -22,11 +22,12 @@ const store = {
   },
 };
 
-async function api(path, { method, body } = {}) {
+async function api(path, { method, body, signal } = {}) {
   const res = await fetch(path, {
     method: method || (body ? "POST" : "GET"),
     headers: body ? { "Content-Type": "application/json" } : {},
     body: body ? JSON.stringify(body) : undefined,
+    signal,
   });
   let data = null;
   try { data = await res.json(); } catch { /* prázdna odpoveď */ }
@@ -75,6 +76,15 @@ function plural(n, one, few, many) {
   return many;
 }
 
+function shuffle(arr) {  // Fisher–Yates: rovnomerné zamiešanie
+  const a = arr.slice();
+  for (let i = a.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [a[i], a[j]] = [a[j], a[i]];
+  }
+  return a;
+}
+
 function fmtTime(sec) {
   sec = Math.max(0, Math.round(sec));
   const m = Math.floor(sec / 60), s = sec % 60;
@@ -120,10 +130,12 @@ const App = {
   sourceName: null,      // názov nahratého súboru
   material: null,        // nahraté PDF: {id, pages, images, image_pages, scanned}
   cleanup: null,         // upratovanie aktuálnej obrazovky (časovač, klávesy)
+  leaveGuard: null,      // () => true, ak by odchod zahodil rozpracovaný test
 };
 
 function showView(name) {
   if (App.cleanup) { App.cleanup(); App.cleanup = null; }
+  if (name === "create") document.title = "Študijný parťák";
   $("#view-create").hidden = name !== "create";
   $("#view-session").hidden = name !== "session";
   window.scrollTo({ top: 0 });
@@ -142,6 +154,8 @@ function onKeys(handler) {
   const fn = (e) => {
     if (document.querySelector("dialog[open]")) return;
     if (e.target.closest?.("input, textarea, select") && e.key !== "Enter") return;
+    // Enter/medzerník na zameranom tlačidle ho „klikne“ – skratka by akciu spustila druhýkrát
+    if ((e.key === "Enter" || e.key === " ") && e.target.closest?.("button, a, summary")) return;
     if (e.ctrlKey || e.metaKey || e.altKey) return;
     handler(e);
   };

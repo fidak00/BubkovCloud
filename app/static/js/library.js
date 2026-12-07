@@ -55,6 +55,7 @@ const Library = (() => {
   }
 
   async function open(id) {
+    if (!(await Session.confirmLeave())) return;
     const entry = await api(`/api/library/${id}`);
     App.current = { id: entry.id, title: entry.title, text: entry.text, result: entry.result,
                     sourceName: entry.source_name, materialId: entry.material_id };
@@ -63,11 +64,12 @@ const Library = (() => {
   }
 
   async function attempt(id, score, total, seconds) {
-    if (!id) return;
+    if (!id) return null;
     try {
-      await api(`/api/library/${id}/attempt`, { body: { score, total, seconds } });
+      const summary = await api(`/api/library/${id}/attempt`, { body: { score, total, seconds } });
       refresh();
-    } catch { /* história je bonus */ }
+      return summary;
+    } catch { return null; /* história je bonus */ }
   }
 
   return { refresh, open, attempt, render };
