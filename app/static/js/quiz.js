@@ -2,10 +2,6 @@
 
 const Quiz = (() => {
   const LETTERS = "ABCDEFGH";
-  const GRADES = [
-    [91, "A", "výborne"], [81, "B", "veľmi dobre"], [71, "C", "dobre"],
-    [61, "D", "uspokojivo"], [51, "E", "dostatočne"], [0, "FX", "nedostatočne"],
-  ];
 
   // ---------- vyhodnotenie
   const norm = (s) => String(s ?? "").toLowerCase().normalize("NFD").replace(/[̀-ͯ]/g, "")
@@ -61,10 +57,6 @@ const Quiz = (() => {
     return { points: 0, status: "wrong" };
   }
 
-  function gradeLetter(pct) {
-    return GRADES.find(([min]) => pct >= min);
-  }
-
   // ---------- príprava: zamiešanie možností (AI má sklon dávať správnu na začiatok)
   function shuffle(arr) {
     const a = arr.slice();
@@ -95,6 +87,28 @@ const Quiz = (() => {
     if (q.type === "numeric") return `${fmtNumber(q.answer_value)} ${unitHTML(q.unit)}`;
     if (q.type === "open") return esc(q.model_answer);
     return q.correct.map((i) => `${LETTERS[i]}) ${esc(q.options[i])}`).join(", ");
+  }
+
+  // odkiaľ odpoveď pochádza: citácia, strana PDF, upozornenie na neoverenú otázku
+  function sourceHTML(q, materialId) {
+    const bits = [];
+    if (q.source) bits.push(`„${esc(q.source)}“`);
+    if (q.page && materialId)
+      bits.push(`<button class="link" data-page="${q.page}">strana ${q.page}</button>`);
+    else if (q.page) bits.push(`strana ${q.page}`);
+    let html = bits.length ? `<p class="source"><span>Zdroj:</span> ${bits.join(", ")}</p>` : "";
+    if (q.unverified)
+      html += `<p class="warn">Zdroj tejto otázky sa v materiáli nepodarilo overiť. Ak ti odpoveď nesedí, over si ju v poznámkach.</p>`;
+    if (q.corrected) html += `<p class="source">Výsledok prepočítala appka (AI sa pomýlila v aritmetike).</p>`;
+    return html;
+  }
+
+  function figureHTML(q, materialId) {
+    if (!q.figure || !q.page || !materialId) return "";
+    return `<figure class="q-figure"><button class="fig-btn" data-page="${q.page}" aria-label="Zväčšiť stranu ${q.page}">
+      <img src="${pageUrl(materialId, q.page, 900)}&crop=1" alt="Obrázok zo strany ${q.page}" loading="lazy"
+        onerror="this.closest('figure').hidden = true" /></button>
+      <figcaption>Obrázok zo strany ${q.page}, klikni pre celú stranu</figcaption></figure>`;
   }
 
   function yourText(q, a) {
@@ -168,7 +182,8 @@ const Quiz = (() => {
       if (g.status !== "right" && q.type !== "open") body = `<p>Správna odpoveď: <b>${correctText(q)}</b></p>`;
       if (q.type === "open") body = `<p><b>Vzorová odpoveď:</b> ${esc(q.model_answer)}</p>`;
       return `<div class="feedback ${g.status}"><h3>${title}</h3>${body}
-        ${q.explanation ? `<p class="expl">${esc(q.explanation)}</p>` : ""}</div>`;
+        ${q.explanation ? `<p class="expl">${esc(q.explanation)}</p>` : ""}
+        ${sourceHTML(q, cfg.materialId)}</div>`;
     }
 
     function selfGradeHTML(q) {
@@ -212,6 +227,7 @@ const Quiz = (() => {
             <span class="q-type">${TYPE_LABEL[q.type]}${q.type === "multi" ? ", vyber všetky správne" : ""}</span>
           </div>
           <h2 class="q-text">${esc(q.question)}</h2>
+          ${figureHTML(q, cfg.materialId)}
           ${["single", "multi", "truefalse"].includes(q.type) ? optionsHTML(q, a) : inputHTML(q, a)}
           <div id="fb">${feedbackHTML(q, a)}</div>
         </article>
@@ -282,6 +298,7 @@ const Quiz = (() => {
     }
 
     function bind() {
+      $$("[data-page]", root).forEach((b) => (b.onclick = () => showPage(cfg.materialId, +b.dataset.page)));
       $$(".opt", root).forEach((b) => (b.onclick = () => choose(+b.dataset.i)));
       $$("[data-go]", root).forEach((b) => (b.onclick = () => go(+b.dataset.go)));
       $("#prev", root).onclick = () => go(idx - 1);
@@ -309,7 +326,7 @@ const Quiz = (() => {
     const offKeys = onKeys((e) => {
       if (finished) return;
       const q = qs[idx];
-      const typing = e.target.closest("input, textarea");
+      const typing = e.target.closest?.("input, textarea");
       if (e.key === "Enter") {
         if (typing && e.target.tagName === "TEXTAREA" && !e.ctrlKey) return;
         const b = $("#act", root);
@@ -342,9 +359,9 @@ const Quiz = (() => {
 
     // ======================================================== výsledky
     let recorded = false;
-    function record(results) {
+    function record(results, force = false) {
       if (recorded || cfg.retake || !cfg.id) return;
-      if (results.pending > 0) return; // počká na ohodnotenie otvorených otázok
+      if (results.pending > 0 && !force) return; // počká na ohodnotenie otvorených otázok
       recorded = true;
       Library.attempt(cfg.id, results.points, n, Math.round((Date.now() - t0) / 1000));
     }
@@ -358,7 +375,7 @@ const Quiz = (() => {
         return g;
       });
       points = Math.round(points * 100) / 100;
-      return { per, points, pending, pct: Math.round((100 * points) / n) };
+      return { per, points, pending, pct: percentOf(points, n) };
     }
 
     function finish(timeUp = false) {
@@ -374,19 +391,29 @@ const Quiz = (() => {
 
     function renderResults(timeUp) {
       const r = compute();
-      const [, letter, word] = gradeLetter(r.pct);
+      const [, letter, word] = gradeFor(r.pct);
+      const passed = r.pct >= PASS_PCT;
+      const need = pointsToPass(n);
       const secs = Math.round((Date.now() - t0) / 1000);
       const wrong = qs.filter((_, i) => r.per[i].points < 1);
+      const pts = String(r.points).replace(".", ",");
       root.innerHTML = `
         ${timeUp ? `<p class="notice">Čas vypršal, test sa odovzdal automaticky.</p>` : ""}
-        <section class="sheet results-head">
+        <section class="sheet results-head ${passed ? "passed" : "failed"}">
           <div class="stamp ${letter === "FX" ? "fx" : ""}" aria-label="Známka ${letter}">${letter}</div>
           <div>
-            <h2>${String(r.points).replace(".", ",")} z ${n} ${plural(n, "bodu", "bodov", "bodov")}, ${r.pct} %</h2>
+            <p class="verdict">${passed ? "Prešiel si" : "Neprešiel si"}</p>
+            <h2>${pts} z ${n} ${plural(n, "bodu", "bodov", "bodov")}, ${r.pct} %</h2>
             <div class="grade-word">${word}</div>
-            <p>Čas ${fmtTime(secs)}${r.pending ? `. Ohodnoť ešte ${r.pending} ${plural(r.pending, "otvorenú otázku", "otvorené otázky", "otvorených otázok")} nižšie, známka sa prepočíta.` : ""}</p>
+            <p>${passed
+              ? `Na prechod treba ${need} ${plural(need, "bod", "body", "bodov")} (${PASS_PCT} %).`
+              : `Na prechod treba ${need} ${plural(need, "bod", "body", "bodov")} (${PASS_PCT} %), chýba ti ${String(Math.max(0, Math.round((need - r.points) * 100) / 100)).replace(".", ",")}.`}
+              Čas ${fmtTime(secs)}.</p>
+            ${r.pending ? `<p class="warn">Ohodnoť ešte ${r.pending} ${plural(r.pending, "otvorenú otázku", "otvorené otázky", "otvorených otázok")} nižšie, známka sa prepočíta.</p>` : ""}
           </div>
         </section>
+        <div class="grade-scale" aria-label="Stupnica">${GRADES.map(([min, l]) =>
+          `<span class="${l === letter ? "on" : ""} ${min < PASS_PCT ? "fail" : ""}"><b>${l}</b>${min ? ` od ${min} %` : ` pod ${PASS_PCT} %`}</span>`).join("")}</div>
         <div class="results-actions">
           ${wrong.length ? `<button class="primary" id="retake-wrong">Zopakovať chybné (${wrong.length})</button>` : ""}
           <button class="secondary" id="retake-all">${cfg.retake ? "Skúsiť znova" : "Skúsiť celý test znova"}</button>
@@ -401,6 +428,7 @@ const Quiz = (() => {
       $("#retake-all", root).onclick = () => start(root, questions, { ...cfg, retake: false, notice: "" });
       $("#new-from-same", root).onclick = () => Session.backToBuilder();
       $("#print", root).onclick = () => window.print();
+      $$("[data-page]", root).forEach((b) => (b.onclick = () => showPage(cfg.materialId, +b.dataset.page)));
       $$("[data-grade]", root).forEach((b) => (b.onclick = () => {
         answers[+b.dataset.q].self = +b.dataset.grade;
         renderResults(false);
@@ -434,15 +462,17 @@ const Quiz = (() => {
         </div>` : "";
       return `<article class="sheet review-item ${g.status === "pending" || g.status === "empty" ? (g.status === "empty" ? "wrong" : "") : g.status}">
         <h3><span class="pts">${g.status === "pending" ? "?" : pts}</span>${i + 1}. ${esc(q.question)}</h3>
+        ${figureHTML(q, cfg.materialId)}
         ${body}${selfBtns}
         ${q.explanation ? `<p class="expl">${esc(q.explanation)}</p>` : ""}
+        ${sourceHTML(q, cfg.materialId)}
       </article>`;
     }
 
     App.cleanup = () => {
       clearInterval(timerId);
       offKeys();
-      if (finished) record(compute());
+      if (finished) record(compute(), true); // neohodnotené otvorené otázky = 0 b.
     };
     draw();
   }

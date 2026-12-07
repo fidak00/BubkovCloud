@@ -8,7 +8,6 @@ Nahráš PDF alebo text z prednášky a AI z neho vytvorí:
 
 from __future__ import annotations
 
-import io
 from pathlib import Path
 
 try:  # načítaj .env (ANTHROPIC_API_KEY), ak je python-dotenv nainštalovaný
@@ -19,14 +18,13 @@ except ImportError:
     pass
 
 from fastapi import FastAPI, File, HTTPException, UploadFile
-from fastapi.responses import FileResponse, StreamingResponse
+from fastapi.responses import FileResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
-from pypdf import PdfReader
 
 import time
 
-from app import __version__, cloud, config, library, ollama
+from app import __version__, cloud, config, library, materials, ollama
 from app.ai import (LABELS, MAX_CHARS, active_provider, ask, chain, down_providers, generate,
                     mark_down, mark_up)
 
@@ -37,11 +35,13 @@ app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
 
 
 class GenerateRequest(BaseModel):
-    text: str = Field(min_length=50, description="Text z prednášky / skrípt")
+    text: str = Field(default="", description="Text z prednášky / skrípt")
     mode: str = Field(pattern="^(summary|flashcards|quiz)$")
     count: int | None = Field(default=None, ge=1, le=100)  # staršie API
     options: dict = Field(default_factory=dict)
     source_name: str | None = Field(default=None, max_length=200)
+    material_id: str | None = Field(default=None, max_length=64)  # nahraté PDF
+    use_pdf: bool = True  # poslať Gemini celé PDF (obrázky, grafy, skeny)
     save: bool = True
 
 
@@ -141,50 +141,78 @@ def ollama_pull(req: PullRequest) -> StreamingResponse:
 
 @app.post("/api/extract")
 async def extract(file: UploadFile = File(...)) -> dict:
-    """Vytiahne text z nahraného PDF alebo .txt/.md súboru."""
+    """Vytiahne text z nahraného PDF alebo .txt/.md súboru (PDF si aj uloží)."""
     data = await file.read()
     name = (file.filename or "").lower()
+    info: dict = {"filename": file.filename, "pages": None, "material_id": None,
+                  "images": 0, "image_pages": [], "scanned": False}
 
     if name.endswith(".pdf"):
         try:
-            reader = PdfReader(io.BytesIO(data))
-            text = "\n".join(page.extract_text() or "" for page in reader.pages)
-        except Exception as exc:  # poškodené PDF a pod.
+            m = materials.save_pdf(data, file.filename or "dokument.pdf")
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from exc
+        except Exception as exc:  # noqa: BLE001 – poškodené PDF a pod.
             raise HTTPException(400, f"PDF sa nepodarilo prečítať: {exc}") from exc
-        pages = len(reader.pages)
+        text = m["text"]
+        info.update(pages=m["pages"], material_id=m["id"], images=m["images"],
+                    image_pages=m["image_pages"], scanned=m["scanned"])
     elif name.endswith((".txt", ".md")):
         text = data.decode("utf-8", errors="replace")
-        pages = None
     else:
         raise HTTPException(400, "Podporované sú súbory .pdf, .txt a .md")
 
     text = text.strip()
-    if len(text) < 50:
-        raise HTTPException(
-            400,
-            "V súbore je príliš málo textu. Ak je to sken, treba najprv OCR.",
-        )
+    if len(text) < 50 and not info["scanned"]:
+        raise HTTPException(400, "V súbore je príliš málo textu na vytvorenie testu.")
 
-    truncated = len(text) > MAX_CHARS
     return {
-        "filename": file.filename,
-        "pages": pages,
+        **info,
         "chars": len(text),
-        "truncated": truncated,
+        "truncated": len(text) > MAX_CHARS,
         "text": text[:MAX_CHARS],
     }
 
 
+@app.get("/api/materials/{material_id}")
+def material_meta(material_id: str) -> dict:
+    try:
+        return materials.get_meta(material_id)
+    except KeyError as exc:
+        raise HTTPException(404, "Materiál neexistuje") from exc
+
+
+@app.get("/api/materials/{material_id}/pages/{page}.png")
+def material_page(material_id: str, page: int, w: int = 900, crop: bool = False) -> Response:
+    try:
+        png = materials.render_page(material_id, page, w, crop)
+    except KeyError as exc:
+        raise HTTPException(404, "Strana neexistuje") from exc
+    except Exception as exc:  # noqa: BLE001 – chyba vykresľovania nezhodí appku
+        raise HTTPException(500, f"Stranu sa nepodarilo vykresliť: {exc}") from exc
+    return Response(png, media_type="image/png", headers={"Cache-Control": "max-age=86400"})
+
+
 @app.post("/api/generate")
 def generate_endpoint(req: GenerateRequest) -> dict:
+    material = None
+    if req.material_id:
+        try:
+            material = materials.get_meta(req.material_id)
+        except KeyError:
+            material = None  # PDF medzičasom zmizlo → pokračuj len s textom
+    text = req.text.strip()
+    if len(text) < 50 and not (material and material.get("scanned")):
+        raise HTTPException(422, "Materiál je príliš krátky – vlož aspoň pár viet textu.")
     try:
-        result = generate(req.text, req.mode, req.count, req.options)
+        result = generate(text, req.mode, req.count, req.options,
+                          material=material, use_pdf=req.use_pdf)
     except ValueError as exc:
         raise HTTPException(502, str(exc)) from exc
     if req.save:
         try:
-            result["id"] = library.save(result, req.text, req.source_name)
-            result["library_title"] = library.make_title(result, req.source_name, req.text)
+            result["id"] = library.save(result, text, req.source_name, req.material_id if material else None)
+            result["library_title"] = library.make_title(result, req.source_name, text)
         except OSError:
             result["id"] = None  # história je bonus – nepodarené uloženie nezhodí výsledok
     return result

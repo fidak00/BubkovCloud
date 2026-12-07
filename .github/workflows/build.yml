@@ -113,7 +113,10 @@ jobs:
 
             ### Čo appka vie
             - test podľa teba: ABC, viac správnych, pravda/nepravda, doplňovačka, výpočty, otvorené otázky
-            - režim učenie alebo skúška s časovým limitom, známka A–FX, zopakovanie chybných otázok
+            - režim učenie alebo skúška s časovým limitom, zopakovanie chybných otázok
+            - hodnotenie: na prechod treba aspoň 56 % (E), pod tým FX
+            - Gemini číta celé PDF aj s obrázkami, grafmi a skenmi; otázka k obrázku ho zobrazí
+            - ochrana proti halucináciám: overenie zdroja každej otázky, prepočet výpočtov
             - kartičky (pojmy, vzorce, otázky) a zhrnutie až po ťahák so všetkými vzorcami
             - vzorce sa zobrazujú ako skutočná matematika (aj offline)
             - história testov s výsledkami

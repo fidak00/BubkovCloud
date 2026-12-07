@@ -96,6 +96,20 @@ const TYPE_LABEL = {
   fill: "Doplňovačka", numeric: "Výpočet", open: "Otvorená otázka",
 };
 const MODE_LABEL = { quiz: "Test", flashcards: "Kartičky", summary: "Zhrnutie" };
+
+// ---------- hodnotenie: E od 56 %, pod tým FX (neprešiel)
+const PASS_PCT = 56;
+const GRADES = [
+  [92, "A", "výborne"], [83, "B", "veľmi dobre"], [74, "C", "dobre"],
+  [65, "D", "uspokojivo"], [56, "E", "dostatočne"], [0, "FX", "nedostatočne"],
+];
+// percentá sa zaokrúhľujú nadol – 55,9 % je stále FX
+const percentOf = (points, total) => (total ? Math.floor((100 * points) / total + 1e-9) : 0);
+const gradeFor = (pct) => GRADES.find(([min]) => pct >= min);
+const pointsToPass = (total) => Math.ceil((PASS_PCT * total) / 100 - 1e-9);
+
+// náhľad strany nahratého PDF
+const pageUrl = (materialId, page, w = 900) => `/api/materials/${materialId}/pages/${page}.png?w=${w}`;
 const PROVIDER_LABEL = { gemini: "Gemini", groq: "Groq", claude: "Claude", ollama: "Lokálna AI", demo: "Demo" };
 
 // ---------- stav a obrazovky
@@ -104,6 +118,7 @@ const App = {
   current: null,         // otvorený záznam: {id, title, text, result}
   settings: null,        // nastavenia AI zo servera
   sourceName: null,      // názov nahratého súboru
+  material: null,        // nahraté PDF: {id, pages, images, image_pages, scanned}
   cleanup: null,         // upratovanie aktuálnej obrazovky (časovač, klávesy)
 };
 
@@ -112,6 +127,15 @@ function showView(name) {
   $("#view-create").hidden = name !== "create";
   $("#view-session").hidden = name !== "session";
   window.scrollTo({ top: 0 });
+}
+
+// zväčšený náhľad strany PDF
+function showPage(materialId, page) {
+  const dlg = $("#page-view");
+  $("#page-view-title").textContent = `Strana ${page}`;
+  $("#page-view-img").src = pageUrl(materialId, page, 1400);
+  $("#page-view-img").alt = `Strana ${page} z materiálu`;
+  dlg.showModal();
 }
 
 function onKeys(handler) {

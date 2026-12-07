@@ -49,6 +49,11 @@
         </label>
         <textarea id="text" rows="7" placeholder="…alebo sem vlož text z prednášky, skrípt či poznámok"></textarea>
         <p id="info" class="info"></p>
+        <div id="pdf-box" class="pdf-box" hidden>
+          <label class="check"><input type="checkbox" id="use-pdf" checked />
+            <span><b>Čítať aj obrázky, grafy a schémy</b> <span id="pdf-box-detail" class="muted"></span></span></label>
+          <p id="pdf-box-note" class="hint"></p>
+        </div>
       </div>
 
       <div class="modes" role="tablist" aria-label="Čo vytvoriť">
@@ -118,6 +123,7 @@
               <label><input type="radio" name="q-run" value="exam" /><span>Skúška</span></label>
             </div>
             <p class="hint" id="q-run-hint">Po každej otázke hneď uvidíš, či máš pravdu, aj s vysvetlením.</p>
+            <p class="hint">Na prechod treba aspoň 56 % (známka E), menej je FX.</p>
           </fieldset>
           <div class="field" id="q-timer-field">
             <label for="q-timer">Časový limit</label>
@@ -293,6 +299,17 @@
     </details>
 
     <p id="settings-error" class="error" hidden></p>
+  </form>
+</dialog>
+
+<!-- ============ Náhľad strany PDF ============ -->
+<dialog id="page-view" class="page-view" aria-labelledby="page-view-title">
+  <form method="dialog">
+    <div class="dlg-head">
+      <h2 id="page-view-title">Strana</h2>
+      <button type="submit" class="ghost">Zavrieť</button>
+    </div>
+    <img id="page-view-img" alt="" />
   </form>
 </dialog>
 

@@ -11,7 +11,7 @@ import json
 import re
 import time
 
-from app import cloud, config, ollama, prompts
+from app import cloud, config, materials, ollama, prompts
 
 MAX_CHARS = 200_000  # najviac, čo appka prijme
 
@@ -104,13 +104,14 @@ def limit_for(provider: str) -> int:
             "claude": cloud.CLAUDE_MAX_CHARS, "ollama": ollama.MAX_LOCAL_CHARS}.get(provider, MAX_CHARS)
 
 
-def ask(provider: str, system: str, user: str, schema: dict | None = None) -> tuple[str, str]:
+def ask(provider: str, system: str, user: str, schema: dict | None = None,
+        pdf: bytes | None = None) -> tuple[str, str]:
     """Zavolá jedného poskytovateľa, vráti (surová odpoveď, model)."""
     if provider == "ollama":
         model = config.get("ollama_model")
         return ollama.chat(model, system, user, schema or {"type": "object"}), model
     if provider == "gemini":
-        return cloud.gemini(config.get_key("gemini"), system, user)
+        return cloud.gemini(config.get_key("gemini"), system, user, pdf=pdf)
     if provider == "groq":
         return cloud.groq(config.get_key("groq"), system, user)
     if provider == "claude":
@@ -118,29 +119,60 @@ def ask(provider: str, system: str, user: str, schema: dict | None = None) -> tu
     raise ValueError(f"Neznámy poskytovateľ: {provider}")
 
 
-def _user_message(provider: str, text: str, mode: str, options: dict) -> str:
-    material = text[: limit_for(provider)]
-    task = prompts.build_task(mode, options)
+def _user_message(provider: str, text: str, mode: str, options: dict, pdf: bool) -> str:
+    task = prompts.build_task(mode, options, pdf=pdf, pages=pdf or "[strana " in text)
+    schema = f"\n\nJSON schéma odpovede:\n{json.dumps(prompts.SCHEMAS[mode], ensure_ascii=False)}"
+    if pdf:  # materiál je priložené PDF – text navyše nepotrebuje
+        return f"Materiál je priložený PDF dokument.\n\n{task}{schema}"
+    material = prompts.fit_text(text, limit_for(provider), options.get("focus", ""))
     if provider == "ollama":  # schému dostane lokálny model zvlášť (vynútený formát)
-        return f"<material>\n{material}\n</material>\n\n{task}"
-    return (f"<material>\n{material}\n</material>\n\n{task}\n\n"
-            f"JSON schéma odpovede:\n{json.dumps(prompts.SCHEMAS[mode], ensure_ascii=False)}")
+        schema = ""
+    return f"<material>\n{material}\n</material>\n\n{task}{schema}"
 
 
-def generate(text: str, mode: str, count: int | None = None, options: dict | None = None) -> dict:
+def _pdf_for(provider: str, material: dict | None, use_pdf: bool) -> bytes | None:
+    """PDF dostane len Gemini (vidí aj obrázky); ostatní pracujú s textom."""
+    if provider != "gemini" or not material or not use_pdf:
+        return None
+    if material.get("size", 0) > cloud.GEMINI_PDF_MAX_BYTES:
+        return None
+    if not (material.get("images") or material.get("scanned")):
+        return None  # čisto textové PDF → text je lacnejší a rovnako presný
+    try:
+        return materials.get_pdf(material["id"])
+    except KeyError:
+        return None
+
+
+def generate(text: str, mode: str, count: int | None = None, options: dict | None = None,
+             material: dict | None = None, use_pdf: bool = True) -> dict:
     if mode not in prompts.SCHEMAS:
         raise ValueError(f"Neznámy režim: {mode}")
     opts = prompts.parse_options(mode, options, count)
+    scanned_only = len(text.strip()) < 50
 
     errors: list[str] = []
     for provider in chain():
+        pdf = _pdf_for(provider, material, use_pdf)
         if provider == "demo":
+            if scanned_only:
+                errors.append("Demo: naskenované PDF bez textu vie prečítať len Gemini")
+                continue
             data, model = prompts.validate(mode, _demo(text[:MAX_CHARS], mode, opts)), None
         else:
+            if scanned_only and pdf is None:
+                too_big = provider == "gemini" and material and \
+                    material.get("size", 0) > cloud.GEMINI_PDF_MAX_BYTES
+                errors.append(f"{LABELS[provider]}: " + (
+                    "PDF je na priame čítanie príliš veľké (najviac 14 MB) – rozdeľ ho na menšie časti"
+                    if too_big else "naskenované PDF bez textu vie prečítať len Gemini"))
+                continue
             try:
                 raw, model = ask(provider, prompts.SYSTEM_PROMPT,
-                                 _user_message(provider, text, mode, opts), prompts.SCHEMAS[mode])
+                                 _user_message(provider, text, mode, opts, pdf is not None),
+                                 prompts.SCHEMAS[mode], pdf=pdf)
                 data = prompts.validate(mode, prompts.parse_json(raw))
+                data = prompts.verify(mode, data, text)
                 if prompts.is_empty(mode, data):
                     raise ValueError("AI vrátila prázdny výsledok")
             except ValueError as exc:
@@ -156,7 +188,9 @@ def generate(text: str, mode: str, count: int | None = None, options: dict | Non
             model=model,
             demo=provider == "demo",
             fallback_errors=errors,  # kto zlyhal predtým (pre info v appke)
-            truncated=len(text) > limit_for(provider),
+            truncated=pdf is None and len(text) > limit_for(provider),
+            used_pdf=pdf is not None,
+            material_id=material["id"] if material else None,
         )
         return data
 

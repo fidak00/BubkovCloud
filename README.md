@@ -5,8 +5,15 @@ Nahraj prednášku (PDF alebo text) a AI ti z nej pripraví:
 - **✅ Test podľa teba** – 6 typov otázok (ABC, viac správnych, pravda/nepravda,
   doplňovačka, výpočtový príklad, otvorená otázka), počet, obtiažnosť, počet
   možností, zameranie na tému; režim **učenie** (vyhodnotenie hneď) alebo
-  **skúška** (s časovým limitom); výsledok so **známkou A–FX**, prehľad chýb,
-  **zopakovanie chybných otázok**, tlač
+  **skúška** (s časovým limitom); prehľad chýb, **zopakovanie chybných otázok**, tlač
+- **🎓 Hodnotenie** – na prechod treba **aspoň 56 %**: A od 92 %, B od 83 %, C od 74 %,
+  D od 65 %, E od 56 %, pod tým FX (percentá sa zaokrúhľujú nadol)
+- **🖼 Obrázky z PDF** – Gemini dostane celé PDF a číta aj grafy, schémy, tabuľky
+  a naskenované strany; otázka k obrázku ho priamo zobrazí (vystrihnutý zo strany)
+- **🛡 Proti halucináciám** – každá otázka má doslovnú citáciu zdroja, ktorú appka
+  overí v materiáli (vymyslené otázky vyradí), výpočty prepočíta bezpečnou
+  kalkulačkou a opraví chybnú aritmetiku AI, odstráni duplicitné možnosti
+  a „všetky uvedené“, otázky formuluje bez „podľa textu…“
 - **🃏 Kartičky** – pojmy / vzorce / otázky, „viem – neviem“, opakovanie neznámych,
   ovládanie klávesnicou
 - **📝 Zhrnutie** – od stručného po **ťahák na skúšku**, s tabuľkou všetkých vzorcov
@@ -113,6 +120,7 @@ app/
   ai.py          # poradie AI, automatické prepínanie, circuit breaker
   prompts.py     # zadania pre AI, typy otázok, JSON schémy, oprava LaTeX, kontrola odpovedí
   library.py     # história testov a pokusov
+  materials.py   # nahraté PDF: strany, obrázky, skeny, náhľady (pdfium)
   cloud.py       # Gemini, Groq, Claude
   ollama.py      # lokálna AI – stav, zoznam a sťahovanie modelov, chat
   config.py      # uloženie API kľúča
@@ -134,6 +142,8 @@ tests/           # pytest testy
 | POST   | `/api/settings/test` | skúšobná požiadavka, vráti presnú chybu      |
 | GET/DELETE/PATCH | `/api/library[/{id}]` | história                          |
 | POST   | `/api/library/{id}/attempt` | uloží výsledok pokusu               |
+| GET    | `/api/materials/{id}` | údaje o nahratom PDF                     |
+| GET    | `/api/materials/{id}/pages/{n}.png` | náhľad strany (`?crop=1` = len obrázok) |
 | POST   | `/api/ollama/pull` | stiahne lokálny model, priebeh ako NDJSON stream |
 
 ## Plán (roadmap)
@@ -150,4 +160,5 @@ tests/           # pytest testy
 - [x] Viac bezplatných AI (Gemini, Groq) s automatickým prepínaním
 - [x] Nastaviteľné testy (6 typov otázok), režim skúšky, známky, história
 - [x] Vzorce cez KaTeX
+- [x] Obrázky a skeny z PDF (Gemini), overovanie zdrojov, prepočet výpočtov
 - [ ] Podpísanie appky (bez varovania Windows/macOS)

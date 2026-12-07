@@ -453,3 +453,37 @@ progress { width: 100%; height: 10px; accent-color: var(--accent); }
   .sheet { box-shadow: none; border: 0; }
   .review-item { break-inside: avoid; }
 }
+
+/* ------------------------------------------------ PDF, zdroje, obrázky (v1.2) */
+.pdf-box { border-top: 1px dashed var(--line); padding-top: 12px; }
+.pdf-box .check { align-items: flex-start; }
+.pdf-box .check input { margin-top: 3px; }
+.pdf-box .hint { margin: 4px 0 0 28px; }
+
+.source { font-size: .88rem; color: var(--muted); margin: 10px 0 0 !important; }
+.source span { font-weight: 600; color: var(--ink); }
+.warn { font-size: .86rem; color: #7a4b00; background: #fff4d6; border-radius: 4px;
+  padding: 6px 10px; margin: 10px 0 0 !important; }
+.link { background: none; border: 0; padding: 0; color: var(--accent); font: inherit; font-weight: 600;
+  text-decoration: underline; text-underline-offset: 2px; cursor: pointer; }
+
+.q-figure { margin: 0 0 18px; }
+.q-figure .fig-btn { display: block; border: 1px solid var(--line); border-radius: 6px; padding: 0;
+  background: #fff; cursor: zoom-in; overflow: hidden; max-width: 100%; }
+.q-figure img { display: block; max-width: 100%; max-height: 340px; object-fit: contain; }
+.q-figure figcaption { font-size: .8rem; color: var(--muted); margin-top: 4px; }
+
+.page-view { width: min(980px, 96vw); }
+.page-view img { display: block; width: 100%; height: auto; border: 1px solid var(--line); border-radius: 4px; }
+
+.verdict { font-weight: 700; font-size: 1rem; margin: 0 0 2px !important; }
+.results-head.passed .verdict { color: var(--green); }
+.results-head.failed .verdict { color: var(--red); }
+.grade-scale { display: flex; flex-wrap: wrap; gap: 6px; margin: 12px 0 0; }
+.grade-scale span { font-size: .8rem; padding: 3px 10px; border-radius: 999px; background: #fff;
+  border: 1px solid var(--line); color: var(--muted); }
+.grade-scale span b { color: var(--ink); margin-right: 4px; }
+.grade-scale span.fail b { color: var(--red); }
+.grade-scale span.on { border-color: var(--red); background: var(--red-soft); color: #8e231b; }
+.grade-scale span.on b { color: var(--red); }
+.history .best.fail { color: #ffb4a8; }

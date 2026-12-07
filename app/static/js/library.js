@@ -7,8 +7,11 @@ const Library = (() => {
     const n = it.count;
     if (it.mode === "quiz") {
       let m = `Test, ${n} ${plural(n, "otázka", "otázky", "otázok")}`;
-      if (it.best_percent !== null && it.best_percent !== undefined)
-        m += `, <span class="best">najlepšie ${it.best_percent} %</span>`;
+      if (it.best_percent !== null && it.best_percent !== undefined) {
+        const [, letter] = gradeFor(it.best_percent);
+        const ok = it.best_percent >= PASS_PCT;
+        m += `, <span class="${ok ? "best" : "best fail"}">najlepšie ${it.best_percent} % (${letter})</span>`;
+      }
       return m;
     }
     if (it.mode === "flashcards") return `Kartičky, ${n} ${plural(n, "kus", "kusy", "kusov")}`;
@@ -54,7 +57,7 @@ const Library = (() => {
   async function open(id) {
     const entry = await api(`/api/library/${id}`);
     App.current = { id: entry.id, title: entry.title, text: entry.text, result: entry.result,
-                    sourceName: entry.source_name };
+                    sourceName: entry.source_name, materialId: entry.material_id };
     render();
     Session.open(App.current);
   }
