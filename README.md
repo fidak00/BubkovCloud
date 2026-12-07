@@ -14,12 +14,17 @@ Nahraj prednášku (PDF alebo text) a AI ti z nej pripraví:
   overí v materiáli (vymyslené otázky vyradí), výpočty prepočíta bezpečnou
   kalkulačkou a opraví chybnú aritmetiku AI, odstráni duplicitné možnosti
   a „všetky uvedené“, otázky formuluje bez „podľa textu…“
+- **🤖 AI hodnotí otvorené otázky** – body 0 / 0,5 / 1, čo máš správne, čo chýba a chyby;
+  v skúške ohodnotí všetky otvorené otázky naraz po odovzdaní; hodnotenie sa dá prepísať
 - **🃏 Kartičky** – pojmy / vzorce / otázky, „viem – neviem“, opakovanie neznámych,
   ovládanie klávesnicou
 - **📝 Zhrnutie** – od stručného po **ťahák na skúšku**, s tabuľkou všetkých vzorcov
 - **∑ Vzorce** – matematika a fyzika sa zobrazujú ako skutočné vzorce (KaTeX,
   funguje offline); appka opraví aj LaTeX, ktorý AI pošle s chybnými lomkami
 - **🗂 História** – každý test, kartičky aj zhrnutie sa uložia aj s výsledkami pokusov
+  („Tvoje pokusy: 50 % → 66 % → 83 %“), dajú sa premenovať
+- **📄 Formáty** – PDF, Word (.docx), PowerPoint (.pptx, aj poznámky prednášajúceho),
+  TXT/MD (UTF-8 aj Windows-1250)
 
 **Funguje zadarmo** – appka kombinuje viac bezplatných AI a keď jednej
 dôjde limit, **sama prepne na ďalšiu**. Bez internetu použije lokálny model.
@@ -47,6 +52,12 @@ príčinu chyby (neplatný kľúč, nepodporovaný región, vypnuté API, limit)
 odpoveď vytvoril. Kľúče sa ukladajú iba v počítači
 (`~/.studijny-partak/config.json`, práva 600) alebo cez premenné
 `GEMINI_API_KEY`, `GROQ_API_KEY`, `ANTHROPIC_API_KEY`.
+
+**Bezplatný Groq** má limit 8 000 tokenov za minútu, do ktorého sa počíta vstup aj
+maximálna dĺžka odpovede. Appka preto podľa typu výstupu vypočíta, koľko textu
+sa zmestí (`groq_budget`), test obmedzí na 18 otázok a pri odmietnutí (HTTP 413)
+to raz skúsi s kratším textom. Useknutú odpoveď ktorejkoľvek AI vie zachrániť
+(ponechá všetky celé otázky).
 
 Výstup je vždy JSON: lokálny model dostane vynútenú **JSON schému**
 (structured outputs), Gemini `responseMimeType: application/json`, Groq
@@ -112,6 +123,11 @@ Otvor <http://localhost:8000>.
 pytest
 ```
 
+70+ testov pokrýva generovanie, prepínanie AI, overovanie zdrojov, opravu LaTeX,
+záchranu useknutých odpovedí, prepočet výpočtov, PDF/Word/PowerPoint, históriu
+aj hodnotenie. Spracovanie odpovedí AI bolo navyše preverené fuzz testom
+(desaťtisíce náhodne pokazených odpovedí bez jediného pádu).
+
 ## Štruktúra
 
 ```
@@ -121,6 +137,8 @@ app/
   prompts.py     # zadania pre AI, typy otázok, JSON schémy, oprava LaTeX, kontrola odpovedí
   library.py     # história testov a pokusov
   materials.py   # nahraté PDF: strany, obrázky, skeny, náhľady (pdfium)
+  documents.py   # Word, PowerPoint, TXT v správnom kódovaní
+  tutor.py       # AI hodnotenie otvorených otázok
   cloud.py       # Gemini, Groq, Claude
   ollama.py      # lokálna AI – stav, zoznam a sťahovanie modelov, chat
   config.py      # uloženie API kľúča
@@ -142,6 +160,7 @@ tests/           # pytest testy
 | POST   | `/api/settings/test` | skúšobná požiadavka, vráti presnú chybu      |
 | GET/DELETE/PATCH | `/api/library[/{id}]` | história                          |
 | POST   | `/api/library/{id}/attempt` | uloží výsledok pokusu               |
+| POST   | `/api/grade` | AI ohodnotí odpovede na otvorené otázky              |
 | GET    | `/api/materials/{id}` | údaje o nahratom PDF                     |
 | GET    | `/api/materials/{id}/pages/{n}.png` | náhľad strany (`?crop=1` = len obrázok) |
 | POST   | `/api/ollama/pull` | stiahne lokálny model, priebeh ako NDJSON stream |
@@ -151,7 +170,8 @@ tests/           # pytest testy
 - [x] MVP: PDF/text → zhrnutie, kartičky, test
 - [ ] Ukladanie predmetov a materiálov (SQLite)
 - [ ] Opakovanie s rozostupmi (spaced repetition – algoritmus SM-2)
-- [ ] Hodnotenie otvorených otázok pomocou AI
+- [x] Hodnotenie otvorených otázok pomocou AI
+- [ ] Chat nad materiálom („Vysvetli mi to“)
 - [ ] „Vysvetli mi to inak“ – chat nad materiálom
 - [ ] OCR pre naskenované skriptá
 - [ ] Prihlasovanie a zdieľanie balíčkov kartičiek so spolužiakmi

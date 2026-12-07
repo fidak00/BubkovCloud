@@ -40,7 +40,7 @@ const Cards = (() => {
       $("#know", root).onclick = () => mark(true);
       $("#dunno", root).onclick = () => mark(false);
       $("#shuffle", root).onclick = () => {
-        deck = deck.slice(pos).sort(() => Math.random() - 0.5).concat(deck.slice(0, pos));
+        deck = shuffle(deck.slice(pos)).concat(deck.slice(0, pos));
         pos = 0; flipped = false; draw();
       };
     }

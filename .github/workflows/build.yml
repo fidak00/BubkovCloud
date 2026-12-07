@@ -117,6 +117,8 @@ jobs:
             - hodnotenie: na prechod treba aspoň 56 % (E), pod tým FX
             - Gemini číta celé PDF aj s obrázkami, grafmi a skenmi; otázka k obrázku ho zobrazí
             - ochrana proti halucináciám: overenie zdroja každej otázky, prepočet výpočtov
+            - AI hodnotí otvorené otázky (body, čo je správne, čo chýba), hodnotenie sa dá prepísať
+            - PDF, Word, PowerPoint aj TXT; história pokusov a premenovanie testov
             - kartičky (pojmy, vzorce, otázky) a zhrnutie až po ťahák so všetkými vzorcami
             - vzorce sa zobrazujú ako skutočná matematika (aj offline)
             - história testov s výsledkami

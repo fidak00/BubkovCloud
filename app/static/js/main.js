@@ -18,16 +18,45 @@ const Session = (() => {
     return parts.join("; ");
   }
 
+  // rozpracovaný test sa nesmie stratiť jedným klikom
+  let leaveArmedUntil = 0;
+  async function confirmLeave() {
+    if (!App.leaveGuard || !App.leaveGuard()) return true;
+    if (Date.now() < leaveArmedUntil) return true;
+    leaveArmedUntil = Date.now() + 4000;
+    const n = $("#leave-note") || document.createElement("p");
+    n.id = "leave-note";
+    n.className = "warn";
+    n.textContent = "Test ešte nie je odovzdaný – odpovede sa stratia. Klikni ešte raz, ak naozaj chceš odísť.";
+    $(".session-head").after(n);
+    setTimeout(() => n.remove(), 4000);
+    return false;
+  }
+
+  function setTitle(t) {
+    $("#session-title").textContent = t;
+    document.title = `${t} | Študijný parťák`;
+  }
+
   function open(item) {
     showView("session");
+    $("#leave-note")?.remove();
+    $("#rename-form").hidden = true;
+    $(".title-row").hidden = false;
+    $("#rename-btn").hidden = !item.id;
     const r = item.result;
-    $("#session-title").textContent = item.title || MODE_LABEL[r.mode];
+    setTitle(item.title || MODE_LABEL[r.mode]);
     $("#session-meta").textContent = metaLine(r);
     const body = $("#session-body");
 
     const notes = [];
     if (r.fallback_errors?.length) notes.push(`Automaticky prepnuté, lebo ${r.fallback_errors.join("; ")}.`);
-    if (r.truncated) notes.push("Materiál bol na túto AI príliš dlhý, použil sa jeho začiatok.");
+    if (r.truncated) notes.push("Materiál bol na túto AI príliš dlhý, použil sa výber z celého dokumentu.");
+    if (r.limited_to) {
+      const n = r.limited_to;
+      const what = r.mode === "quiz" ? plural(n, "otázku", "otázky", "otázok") : plural(n, "kartičku", "kartičky", "kartičiek");
+      notes.push(`${r.provider_label?.replace(/^\S+\s/, "") || "Táto AI"} zadarmo zvládne naraz najviac ${n} ${what}, preto ich je menej. Pre viac použi Gemini.`);
+    }
     if (r.demo) notes.push("Ukážka bez AI. Skutočné otázky vytvorí AI, keď ju zapneš v nastaveniach.");
     const gr = r.grounding;
     if (gr?.dropped) notes.push(gr.dropped === 1
@@ -57,14 +86,39 @@ const Session = (() => {
     showView("create");
   }
 
-  return { open, backToBuilder };
+  function initRename() {
+    $("#rename-btn").onclick = () => {
+      $("#rename-input").value = App.current?.title || "";
+      $(".title-row").hidden = true;
+      $("#rename-form").hidden = false;
+      $("#rename-input").select();
+    };
+    const close = () => { $("#rename-form").hidden = true; $(".title-row").hidden = false; };
+    $("#rename-cancel").onclick = close;
+    $("#rename-form").addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const title = $("#rename-input").value.trim();
+      if (!title || !App.current?.id) return close();
+      try {
+        const s = await api(`/api/library/${App.current.id}`, { method: "PATCH", body: { title } });
+        App.current.title = s.title;
+        setTitle(s.title);
+        Library.refresh();
+      } catch { /* necháme pôvodný názov */ }
+      close();
+    });
+  }
+
+  return { open, backToBuilder, confirmLeave, initRename };
 })();
 
 document.addEventListener("DOMContentLoaded", async () => {
   Settings.init();
   Builder.init();
-  $("#back-btn").onclick = () => Session.backToBuilder();
-  $("#new-btn").onclick = () => {
+  Session.initRename();
+  $("#back-btn").onclick = async () => { if (await Session.confirmLeave()) Session.backToBuilder(); };
+  $("#new-btn").onclick = async () => {
+    if (!(await Session.confirmLeave())) return;
     App.current = null;
     Builder.loadMaterial("", null, null);
     $("#create-status").hidden = true;

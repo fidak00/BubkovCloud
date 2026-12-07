@@ -24,7 +24,7 @@ from pydantic import BaseModel, Field
 
 import time
 
-from app import __version__, cloud, config, library, materials, ollama
+from app import __version__, cloud, config, documents, library, materials, ollama, tutor
 from app.ai import (LABELS, MAX_CHARS, active_provider, ask, chain, down_providers, generate,
                     mark_down, mark_up)
 
@@ -141,7 +141,7 @@ def ollama_pull(req: PullRequest) -> StreamingResponse:
 
 @app.post("/api/extract")
 async def extract(file: UploadFile = File(...)) -> dict:
-    """Vytiahne text z nahraného PDF alebo .txt/.md súboru (PDF si aj uloží)."""
+    """Vytiahne text z PDF, Wordu, PowerPointu alebo TXT/MD (PDF si aj uloží)."""
     data = await file.read()
     name = (file.filename or "").lower()
     info: dict = {"filename": file.filename, "pages": None, "material_id": None,
@@ -152,15 +152,28 @@ async def extract(file: UploadFile = File(...)) -> dict:
             m = materials.save_pdf(data, file.filename or "dokument.pdf")
         except ValueError as exc:
             raise HTTPException(400, str(exc)) from exc
-        except Exception as exc:  # noqa: BLE001 – poškodené PDF a pod.
+        except Exception as exc:
             raise HTTPException(400, f"PDF sa nepodarilo prečítať: {exc}") from exc
         text = m["text"]
         info.update(pages=m["pages"], material_id=m["id"], images=m["images"],
                     image_pages=m["image_pages"], scanned=m["scanned"])
     elif name.endswith((".txt", ".md")):
-        text = data.decode("utf-8", errors="replace")
+        text = documents.decode_text(data)
+    elif name.endswith(".docx"):
+        try:
+            text = documents.docx_text(data)
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from exc
+    elif name.endswith(".pptx"):
+        try:
+            text, slides = documents.pptx_text(data)
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from exc
+        info["pages"] = slides
+    elif name.endswith((".doc", ".ppt")):
+        raise HTTPException(400, "Starý formát Office (.doc/.ppt) – ulož ho ako .docx/.pptx alebo PDF.")
     else:
-        raise HTTPException(400, "Podporované sú súbory .pdf, .txt a .md")
+        raise HTTPException(400, "Podporované sú súbory PDF, Word (.docx), PowerPoint (.pptx), TXT a MD.")
 
     text = text.strip()
     if len(text) < 50 and not info["scanned"]:
@@ -188,7 +201,7 @@ def material_page(material_id: str, page: int, w: int = 900, crop: bool = False)
         png = materials.render_page(material_id, page, w, crop)
     except KeyError as exc:
         raise HTTPException(404, "Strana neexistuje") from exc
-    except Exception as exc:  # noqa: BLE001 – chyba vykresľovania nezhodí appku
+    except Exception as exc:
         raise HTTPException(500, f"Stranu sa nepodarilo vykresliť: {exc}") from exc
     return Response(png, media_type="image/png", headers={"Cache-Control": "max-age=86400"})
 
@@ -216,6 +229,37 @@ def generate_endpoint(req: GenerateRequest) -> dict:
         except OSError:
             result["id"] = None  # história je bonus – nepodarené uloženie nezhodí výsledok
     return result
+
+
+# ---------------------------------------------------------------- AI hodnotenie otvorených otázok
+class GradeItem(BaseModel):
+    question: str = Field(max_length=2000)
+    model_answer: str = Field(default="", max_length=4000)
+    explanation: str = Field(default="", max_length=4000)
+    source: str = Field(default="", max_length=1000)
+    answer: str = Field(default="", max_length=6000)
+
+
+class GradeRequest(BaseModel):
+    items: list[GradeItem] = Field(min_length=1, max_length=tutor.MAX_GRADE_ITEMS)
+    item_id: str | None = Field(default=None, max_length=64)  # test z histórie → materiál
+
+
+@app.post("/api/grade")
+def grade_endpoint(req: GradeRequest) -> dict:
+    text, material = "", None
+    if req.item_id:
+        try:
+            entry = library.get(req.item_id)
+            text = entry.get("text") or ""
+            if entry.get("material_id"):
+                material = materials.get_meta(entry["material_id"])
+        except KeyError:
+            pass  # bez materiálu sa hodnotí podľa vzorovej odpovede a zdroja
+    try:
+        return tutor.grade([i.model_dump() for i in req.items], text, material)
+    except ValueError as exc:
+        raise HTTPException(502, str(exc)) from exc
 
 
 # ---------------------------------------------------------------- test kľúča

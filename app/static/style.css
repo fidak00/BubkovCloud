@@ -487,3 +487,24 @@ progress { width: 100%; height: 10px; accent-color: var(--accent); }
 .grade-scale span.on { border-color: var(--red); background: var(--red-soft); color: #8e231b; }
 .grade-scale span.on b { color: var(--red); }
 .history .best.fail { color: #ffb4a8; }
+
+/* ------------------------------------------------ AI hodnotenie (v1.3) */
+.ai-grade { margin: 6px 0 10px; }
+.ai-grade > p { margin: 0 0 8px !important; }
+.ai-list { margin: 6px 0; font-size: .93rem; }
+.ai-list b { display: block; font-size: .85rem; }
+.ai-list ul { margin: 2px 0 0; padding-left: 20px; }
+.ai-list.ok b { color: var(--green); }
+.ai-list.miss b { color: #9a6a00; }
+.ai-list.bad b { color: var(--red); }
+.self-grade .muted { align-self: center; margin-right: 4px; }
+
+/* ------------------------------------------------ v1.3: premenovanie, pokusy, zrušenie */
+.title-row { display: flex; align-items: baseline; gap: 6px; flex-wrap: wrap; }
+.small-btn { font-size: .82rem; padding: 2px 8px; font-weight: 600; }
+.rename-form { display: flex; gap: 8px; align-items: center; }
+.rename-form input { font-size: 1.15rem; font-weight: 600; max-width: 460px; }
+.attempts { margin: 12px 0 0; font-size: .92rem; color: var(--muted); }
+.attempts b { color: var(--ink); }
+.loading-card #cancel-create { margin-left: auto; }
+#leave-note { margin: -6px 0 14px !important; }
