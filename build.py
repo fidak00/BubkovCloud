@@ -29,7 +29,13 @@ args = [
     # uvicorn importuje niektoré časti dynamicky
     "--collect-submodules=uvicorn",
     "--hidden-import=app.main",
+    # pywebview + .NET most (pythonnet) musia byť v balíku, inak na cudzom PC
+    # spadne na starý Internet Explorer a appka vyzerá rozbito
+    "--collect-all=webview",
 ]
+if sys.platform == "win32":
+    args += ["--hidden-import=webview.platforms.edgechromium", "--collect-all=clr_loader",
+             "--collect-all=pythonnet"]
 
 if "--console" not in sys.argv:
     args.append("--windowed")  # bez čierneho okna terminálu

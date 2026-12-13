@@ -17,6 +17,7 @@ import tempfile
 import threading
 import time
 import urllib.request
+import webbrowser
 from pathlib import Path
 
 if "--selftest" in sys.argv:
@@ -108,20 +109,103 @@ def _selftest() -> int:
     return 0 if ok else 1
 
 
+# ------------------------------------------------------------ WebView2 (Windows)
+# Okno appky v pywebview na Windows používa Edge WebView2. Ak ho PC nemá (staršie
+# Windows 10, školské / firemné PC), pywebview potichu spadne na starý Internet
+# Explorer (MSHTML), ktorý moderné CSS/JS nevie → appka vyzerá rozbito.
+_WEBVIEW2_GUID = "{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}"
+_WEBVIEW2_BOOTSTRAPPER = "https://go.microsoft.com/fwlink/p/?LinkId=2124703"
+
+
+def _webview2_installed() -> bool:
+    if sys.platform != "win32":
+        return True
+    import winreg
+
+    sub = rf"Software\Microsoft\EdgeUpdate\Clients\{_WEBVIEW2_GUID}"
+    for hive, path in (
+        (winreg.HKEY_LOCAL_MACHINE, rf"SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\{_WEBVIEW2_GUID}"),
+        (winreg.HKEY_LOCAL_MACHINE, rf"SOFTWARE\Microsoft\EdgeUpdate\Clients\{_WEBVIEW2_GUID}"),
+        (winreg.HKEY_CURRENT_USER, sub),
+    ):
+        try:
+            with winreg.OpenKey(hive, path) as key:
+                version, _ = winreg.QueryValueEx(key, "pv")
+                if version and version != "0.0.0.0":
+                    return True
+        except OSError:
+            continue
+    return False
+
+
+def _message_box(text: str, buttons: int = 0) -> int:
+    """Windows MessageBox (funguje aj v okennom režime bez konzoly). Vráti 6 = Áno, 7 = Nie."""
+    if sys.platform != "win32":
+        print(text)
+        return 1
+    import ctypes
+
+    return ctypes.windll.user32.MessageBoxW(0, text, APP_NAME, buttons | 0x40)  # 0x40 = info ikona
+
+
+def _install_webview2() -> bool:
+    """Stiahne a ticho nainštaluje WebView2 (treba internet, admin práva nie)."""
+    try:
+        import subprocess
+
+        exe = Path(tempfile.gettempdir()) / "MicrosoftEdgeWebview2Setup.exe"
+        urllib.request.urlretrieve(_WEBVIEW2_BOOTSTRAPPER, exe)
+        subprocess.run([str(exe), "/silent", "/install"], check=False, timeout=300)
+    except Exception:
+        return False
+    return _webview2_installed()
+
+
+def _run_in_browser(url: str) -> None:
+    """Záloha: appka sa otvorí v predvolenom prehliadači, proces ostane bežať."""
+    webbrowser.open(url)
+    _message_box(
+        f"{APP_NAME} beží v tvojom prehliadači ({url}).\n\n"
+        "Toto okno nechaj otvorené, kým appku používaš. Kliknutím na OK appku ukončíš."
+    )
+
+
 def main() -> None:
     if "--selftest" in sys.argv:
         sys.exit(selftest())
 
-    import webview  # pywebview
-
     server, url = start_server()
-    webview.create_window(
-        APP_NAME, url, width=1000, height=820, min_size=(420, 600), text_select=True
-    )
-    storage = Path(CONFIG_DIR) / "webview"
-    storage.mkdir(parents=True, exist_ok=True)
-    webview.start(private_mode=False, storage_path=str(storage))
-    server.should_exit = True
+
+    if sys.platform == "win32" and not _webview2_installed():
+        answer = _message_box(
+            "Na tomto počítači chýba súčasť Microsoft Edge WebView2, bez nej sa appka "
+            "zobrazuje chybne.\n\n"
+            "ÁNO = nainštalovať ju teraz (treba internet, ~2 minúty)\n"
+            "NIE = otvoriť appku v prehliadači",
+            buttons=4,  # Áno/Nie
+        )
+        if answer == 6 and _install_webview2():
+            pass  # pokračuj do okna
+        else:
+            _run_in_browser(url)
+            server.should_exit = True
+            return
+
+    try:
+        import webview  # pywebview
+
+        webview.create_window(
+            APP_NAME, url, width=1000, height=820, min_size=(420, 600), text_select=True
+        )
+        storage = Path(CONFIG_DIR) / "webview"
+        storage.mkdir(parents=True, exist_ok=True)
+        # na Windows vynúť Chromium (WebView2) – žiadny tichý pád na starý Internet Explorer
+        gui = "edgechromium" if sys.platform == "win32" else None
+        webview.start(gui=gui, private_mode=False, storage_path=str(storage))
+    except Exception:
+        _run_in_browser(url)
+    finally:
+        server.should_exit = True
 
 
 if __name__ == "__main__":
