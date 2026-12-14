@@ -141,13 +141,30 @@ function showView(name) {
   window.scrollTo({ top: 0 });
 }
 
+// ktoré strany patria ku ktorému dokumentu (pri spojených PDF)
+const _partsCache = {};
+async function materialParts(materialId) {
+  if (!(materialId in _partsCache)) {
+    try { _partsCache[materialId] = (await api(`/api/materials/${materialId}`)).parts || null; }
+    catch { _partsCache[materialId] = null; }
+  }
+  return _partsCache[materialId];
+}
+
 // zväčšený náhľad strany PDF
 function showPage(materialId, page) {
   const dlg = $("#page-view");
+  dlg.dataset.page = page;
   $("#page-view-title").textContent = `Strana ${page}`;
   $("#page-view-img").src = pageUrl(materialId, page, 1400);
   $("#page-view-img").alt = `Strana ${page} z materiálu`;
   dlg.showModal();
+  materialParts(materialId).then((parts) => {
+    const p = parts?.find((x) => page >= x.start && page <= x.end);
+    if (p && dlg.dataset.page === String(page)) {
+      $("#page-view-title").textContent = `${p.filename}, strana ${page - p.start + 1}`;
+    }
+  });
 }
 
 function onKeys(handler) {

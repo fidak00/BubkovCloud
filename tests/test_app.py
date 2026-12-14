@@ -35,7 +35,7 @@ def client(monkeypatch, tmp_path):
 
 def test_health(client):
     assert client.get("/api/health").json() == {
-        "ok": True, "version": "1.3.0", "demo_mode": True, "provider": "demo", "model": None}
+        "ok": True, "version": "1.4.0", "demo_mode": True, "provider": "demo", "model": None}
 
 
 def test_index(client):
@@ -964,3 +964,87 @@ def test_fuzz_ai_responses_never_crash():
             continue
         for mode in ("quiz", "flashcards", "summary"):
             verify(mode, validate(mode, d), "zdroj text tu " * 40)
+
+
+# ---------------------------------------------------------------- viac PDF naraz
+def _text_pdf(*pages: str) -> bytes:
+    """Najmenšie platné PDF s textom (každá strana jeden riadok)."""
+    objs = [b"<< /Type /Catalog /Pages 2 0 R >>", b""]
+    kids = []
+    for i, text in enumerate(pages):
+        page_no, stream_no = 4 + 2 * i, 5 + 2 * i
+        kids.append(f"{page_no} 0 R")
+        objs.append(f"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 300] /Contents {stream_no} 0 R "
+                    f"/Resources << /Font << /F1 3 0 R >> >> >>".encode())
+        stream = f"BT /F1 12 Tf 20 150 Td ({text}) Tj ET".encode()
+        objs.append(b"<< /Length %d >>\nstream\n" % len(stream) + stream + b"\nendstream")
+    objs[1] = f"<< /Type /Pages /Kids [{' '.join(kids)}] /Count {len(pages)} >>".encode()
+    objs.insert(2, b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>")
+    out, offsets = bytearray(b"%PDF-1.4\n"), []
+    for n, body in enumerate(objs, start=1):
+        offsets.append(len(out))
+        out += f"{n} 0 obj\n".encode() + body + b"\nendobj\n"
+    xref = len(out)
+    out += f"xref\n0 {len(objs) + 1}\n0000000000 65535 f \n".encode()
+    for off in offsets:
+        out += f"{off:010d} 00000 n \n".encode()
+    out += f"trailer\n<< /Size {len(objs) + 1} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF".encode()
+    return bytes(out)
+
+
+def _upload_pdf(client, name, *pages):
+    r = client.post("/api/extract", files={"file": (name, _text_pdf(*pages), "application/pdf")})
+    assert r.status_code == 200, r.text
+    return r.json()
+
+
+def test_merge_pdfs_keeps_pages_text_and_parts(client):
+    a = _upload_pdf(client, "prva.pdf", "Fotosynteza prebieha v chloroplastoch rastlin a siníc",
+                    "Svetelna faza vytvara ATP na tylakoidnych membranach")
+    b = _upload_pdf(client, "druha.pdf", "Mitochondrie vyrabaju energiu bunky pocas bunkoveho dychania")
+    r = client.post("/api/materials/merge", json={"items": [
+        {"id": a["material_id"], "filename": "prva.pdf"}, {"id": b["material_id"], "filename": "druha.pdf"}]})
+    assert r.status_code == 200, r.text
+    m = r.json()
+    assert m["pages"] == 3
+    assert m["parts"] == [
+        {"id": a["material_id"], "filename": "prva.pdf", "start": 1, "end": 2},
+        {"id": b["material_id"], "filename": "druha.pdf", "start": 3, "end": 3}]
+    assert "===== Dokument 1 z 2: prva.pdf (strany 1–2) =====" in m["text"]
+    assert "===== Dokument 2 z 2: druha.pdf (strany 3–3) =====" in m["text"]
+    # strana z druhého dokumentu má v spojenom texte súvislé číslo 3
+    assert "[strana 3]\nMitochondrie" in m["text"]
+    # spojený materiál sa dá znova otvoriť a strany sa vykreslia
+    assert client.get(f"/api/materials/{m['id']}").json()["parts"] == m["parts"]
+    assert client.get(f"/api/materials/{m['id']}/pages/3.png").status_code == 200
+    # rovnaký výber dá ten istý materiál
+    again = client.post("/api/materials/merge", json={"items": [
+        {"id": a["material_id"], "filename": "prva.pdf"}, {"id": b["material_id"], "filename": "druha.pdf"}]}).json()
+    assert again["id"] == m["id"]
+    # test zo spojeného materiálu
+    g = client.post("/api/generate", json={"text": m["text"], "mode": "quiz", "material_id": m["id"],
+                                           "save": False})
+    assert g.status_code == 200
+
+
+def test_merge_rejects_unknown_material(client):
+    r = client.post("/api/materials/merge", json={"items": [
+        {"id": "a" * 32, "filename": "x.pdf"}, {"id": "b" * 32, "filename": "y.pdf"}]})
+    assert r.status_code == 400
+    assert client.post("/api/materials/merge", json={"items": [
+        {"id": "nie-je-id", "filename": "x.pdf"}, {"id": "b" * 32, "filename": "y.pdf"}]}).status_code == 400
+
+
+def test_merge_needs_two_documents(client):
+    a = _upload_pdf(client, "prva.pdf", "Fotosynteza prebieha v chloroplastoch rastlin a siníc a rias")
+    r = client.post("/api/materials/merge", json={"items": [{"id": a["material_id"], "filename": "prva.pdf"}]})
+    assert r.status_code == 422
+
+
+def test_gemini_is_told_which_pages_belong_to_which_document():
+    from app.ai import _user_message
+    text = ("===== Dokument 1 z 2: a.pdf (strany 1–2) =====\n[strana 1]\nx\n\n"
+            "===== Dokument 2 z 2: b.pdf (strany 3–3) =====\n[strana 3]\ny")
+    msg = _user_message("gemini", text, "quiz", {"count": 5, "types": ["single"], "difficulty": "medium",
+                                                  "choices": 4, "focus": ""}, pdf=True)
+    assert "Dokument 1 z 2: a.pdf (strany 1–2)" in msg and "Dokument 2 z 2: b.pdf (strany 3–3)" in msg

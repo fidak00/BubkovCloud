@@ -43,12 +43,13 @@
 
       <div class="sheet material">
         <label class="drop" id="drop">
-          <input type="file" id="file" accept=".pdf,.docx,.pptx,.txt,.md" hidden />
+          <input type="file" id="file" accept=".pdf,.docx,.pptx,.txt,.md" multiple hidden />
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 16V4m0 0l-4 4m4-4l4 4M5 14v4a2 2 0 002 2h10a2 2 0 002-2v-4" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
-          <span><b>Pretiahni sem PDF, Word, PowerPoint alebo TXT</b> alebo klikni a vyber súbor</span>
+          <span><b>Pretiahni sem PDF, Word, PowerPoint alebo TXT</b> alebo klikni a vyber súbor. Môžeš aj viac naraz (Ctrl alebo Shift).</span>
         </label>
         <textarea id="text" rows="7" placeholder="…alebo sem vlož text z prednášky, skrípt či poznámok"></textarea>
         <p id="info" class="info"></p>
+        <ul id="files-list" class="files" hidden></ul>
         <div id="pdf-box" class="pdf-box" hidden>
           <label class="check"><input type="checkbox" id="use-pdf" checked />
             <span><b>Čítať aj obrázky, grafy a schémy</b> <span id="pdf-box-detail" class="muted"></span></span></label>

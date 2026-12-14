@@ -145,7 +145,7 @@ async def extract(file: UploadFile = File(...)) -> dict:
     data = await file.read()
     name = (file.filename or "").lower()
     info: dict = {"filename": file.filename, "pages": None, "material_id": None,
-                  "images": 0, "image_pages": [], "scanned": False}
+                  "images": 0, "image_pages": [], "scanned": False, "size": len(data)}
 
     if name.endswith(".pdf"):
         try:
@@ -185,6 +185,29 @@ async def extract(file: UploadFile = File(...)) -> dict:
         "truncated": len(text) > MAX_CHARS,
         "text": text[:MAX_CHARS],
     }
+
+
+class MergeItem(BaseModel):
+    id: str = Field(max_length=64)
+    filename: str = Field(max_length=200)
+
+
+class MergeRequest(BaseModel):
+    items: list[MergeItem] = Field(min_length=2, max_length=30)
+
+
+@app.post("/api/materials/merge")
+def materials_merge(req: MergeRequest) -> dict:
+    """Spojí už nahraté PDF do jedného materiálu (obrázky, skeny a strany fungujú ako pri jednom PDF)."""
+    try:
+        m = materials.merge([(i.id, i.filename) for i in req.items])
+    except KeyError as exc:
+        raise HTTPException(400, "Neplatný materiál.") from exc
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(400, f"PDF sa nepodarilo spojiť: {exc}") from exc
+    return m
 
 
 @app.get("/api/materials/{material_id}")

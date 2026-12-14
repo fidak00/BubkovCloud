@@ -13,12 +13,14 @@ import json
 import re
 from pathlib import Path
 
-from pypdf import PdfReader
+from pypdf import PdfReader, PdfWriter
 
 from app import config
 
 ID_RE = re.compile(r"^[a-f0-9]{32}$")
 MAX_PDF_BYTES = 50 * 1024 * 1024
+MAX_MERGED_PDF_BYTES = 150 * 1024 * 1024
+MAX_MERGED_TEXT = 600_000  # spolu pre všetky dokumenty; pri väčšom sa každému ubere rovnaký podiel
 MIN_PAGE_CHARS = 40  # strana s menej znakmi a s obrázkom = naskenovaná
 
 
@@ -110,6 +112,72 @@ def save_pdf(data: bytes, filename: str) -> dict:
         _path(material_id, ".txt").write_text(text, encoding="utf-8")
         meta_path.write_text(json.dumps(meta, ensure_ascii=False), encoding="utf-8")
     meta = {**meta, "filename": filename}
+    return {**meta, "text": text}
+
+
+def merge(items: list[tuple[str, str]]) -> dict:
+    """Spojí viac nahratých PDF do jedného materiálu (poradie ostáva).
+
+    items = [(material_id, názov súboru), …]. Spojené PDF má súvislé číslovanie strán,
+    takže Gemini vie čítať obrázky aj skeny zo všetkých dokumentov naraz a náhľady
+    strán fungujú rovnako ako pri jednom PDF. Meta obsahuje „parts“ – ktorý dokument
+    zaberá ktoré strany.
+    """
+    if len(items) < 2:
+        raise ValueError("Na spojenie treba aspoň dva dokumenty.")
+    key = "|".join(f"{mid}:{name}" for mid, name in items)
+    merged_id = hashlib.sha256(key.encode("utf-8")).hexdigest()[:32]
+    try:
+        meta_path = _path(merged_id, ".json")
+        if meta_path.exists():
+            return {**json.loads(meta_path.read_text(encoding="utf-8")),
+                    "text": _path(merged_id, ".txt").read_text(encoding="utf-8")}
+
+        writer = PdfWriter()
+        readers, parts, texts = [], [], []
+        images, scanned_pages, image_pages, offset = 0, 0, [], 0
+        for mid, name in items:
+            meta = get_meta(mid)
+            reader = PdfReader(io.BytesIO(get_pdf(mid)))
+            readers.append(reader)  # musia žiť, kým sa nezapíše výsledok
+            for page in reader.pages:
+                writer.add_page(page)
+            pages = meta["pages"]
+            text = _path(mid, ".txt").read_text(encoding="utf-8")
+            # čísla strán v texte posuň o strany predchádzajúcich dokumentov
+            text = re.sub(r"\[strana (\d+)\]",
+                          lambda m, o=offset: f"[strana {int(m.group(1)) + o}]", text)
+            parts.append({"id": mid, "filename": name, "start": offset + 1, "end": offset + pages})
+            texts.append(text)
+            images += meta.get("images", 0)
+            scanned_pages += meta.get("scanned_pages", 0)
+            image_pages += [n + offset for n in meta.get("image_pages", [])]
+            offset += pages
+    except KeyError as exc:
+        raise ValueError("Niektorý z dokumentov už nie je uložený – nahraj ho znova.") from exc
+
+    total_chars = sum(len(t) for t in texts)
+    ratio = min(1.0, MAX_MERGED_TEXT / total_chars) if total_chars else 1.0
+    blocks = []
+    for i, (part, text) in enumerate(zip(parts, texts), start=1):
+        head = (f"===== Dokument {i} z {len(parts)}: {part['filename']} "
+                f"(strany {part['start']}–{part['end']}) =====")
+        blocks.append(f"{head}\n{text[:int(len(text) * ratio)]}".rstrip())
+    text = "\n\n".join(blocks)
+
+    buf = io.BytesIO()
+    writer.write(buf)
+    data = buf.getvalue()
+    if len(data) > MAX_MERGED_PDF_BYTES:
+        raise ValueError("Spolu sú dokumenty väčšie ako 150 MB.")
+    first = parts[0]["filename"]
+    meta = {"id": merged_id, "filename": f"{first} +{len(parts) - 1}", "size": len(data),
+            "pages": offset, "images": images, "image_pages": image_pages,
+            "scanned_pages": scanned_pages, "scanned": offset > 0 and scanned_pages >= max(1, offset // 2),
+            "chars": total_chars, "parts": parts}
+    _path(merged_id, ".pdf").write_bytes(data)
+    _path(merged_id, ".txt").write_text(text, encoding="utf-8")
+    meta_path.write_text(json.dumps(meta, ensure_ascii=False), encoding="utf-8")
     return {**meta, "text": text}
 
 

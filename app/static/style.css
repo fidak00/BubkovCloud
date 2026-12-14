@@ -153,6 +153,14 @@ textarea:focus, input:focus, select:focus { border-color: var(--accent); outline
 .info { margin: 0; font-size: .88rem; color: var(--muted); min-height: 1.3em; }
 .info.ok { color: var(--green); }
 .info.err { color: var(--red); }
+.files { list-style: none; margin: .2rem 0 0; padding: 0; font-size: .86rem; color: var(--muted); display: grid; gap: .2rem; }
+.files li { display: flex; gap: .5rem; align-items: baseline; }
+.files li b { color: var(--ink); font-weight: 600; overflow-wrap: anywhere; }
+.files li.bad, .files li.bad b { color: var(--red); }
+.files li .sp { flex: 1; }
+.files button { border: 0; background: none; padding: 0 .3rem; color: var(--muted); cursor: pointer; font: inherit; }
+.files button:hover { color: var(--red); }
+.files .clear-all { color: var(--accent); text-decoration: underline; padding: 0; }
 
 /* ------------------------------------------------ výber režimu */
 .modes { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; margin: 26px 0 0; }

@@ -112,6 +112,8 @@ const Builder = (() => {
   }
 
   // PDF s obrázkami / sken → ponuka, aby Gemini čítal celé PDF
+  const GEMINI_PDF_MAX = 14 * 1024 * 1024;
+  let mixed = false;  // PDF + Word/PowerPoint/TXT naraz
   function showPdfBox() {
     const m = App.material;
     const box = $("#pdf-box");
@@ -121,40 +123,137 @@ const Builder = (() => {
       ? "(naskenované PDF)"
       : `(${m.images} ${plural(m.images, "obrázok", "obrázky", "obrázkov")} na ${m.image_pages.length} ${plural(m.image_pages.length, "strane", "stranách", "stranách")})`;
     const gemini = App.settings?.keys?.gemini?.set;
-    $("#pdf-box-note").textContent = !gemini
+    const tooBig = m.size > GEMINI_PDF_MAX;
+    let note = !gemini
       ? "Obrázky a skeny vie čítať len Gemini. Nastav si bezplatný kľúč v nastaveniach AI, ostatné AI použijú len text."
-      : m.scanned
-        ? "Tento dokument je sken bez textu, prečítať ho vie len Gemini."
-        : "Gemini dostane celé PDF a z obrázkov vie robiť aj otázky. Ostatné AI použijú len text.";
+      : tooBig
+        ? `PDF má spolu ${(m.size / 1048576).toFixed(1)} MB, na čítanie obrázkov je to príliš veľa (najviac 14 MB). Použije sa len text. Odstráň niektorý dokument alebo nahraj menej súborov.`
+        : m.scanned
+          ? "Tento dokument je sken bez textu, prečítať ho vie len Gemini."
+          : "Gemini dostane celé PDF a z obrázkov vie robiť aj otázky. Ostatné AI použijú len text.";
+    if (mixed) note += " Word, PowerPoint a TXT súbory sa pri čítaní obrázkov nepoužijú, preto je voľba vypnutá.";
+    $("#pdf-box-note").textContent = note;
     $("#use-pdf").disabled = !!m.scanned;
     if (m.scanned) $("#use-pdf").checked = true;
   }
 
-  async function upload(file) {
-    if (!file) return;
-    setInfo(`Načítavam ${file.name}…`);
-    App.material = null;
-    showPdfBox();
+  // ---------- nahrávanie (aj viac súborov naraz, ďalšie sa pridávajú)
+  let files = [];  // {name, ok, d: odpoveď servera | error}
+  let rebuildSeq = 0;
+
+  function renderFiles(readonly = null) {
+    const ul = $("#files-list");
+    const rows = readonly
+      ? readonly.map((r) => `<li><span aria-hidden="true">✓</span><b>${esc(r.name)}</b><span>${esc(r.detail)}</span></li>`)
+      : files.map((f, i) => {
+          const d = f.d;
+          const detail = !f.ok ? f.error
+            : [d.pages ? `${d.pages} ${plural(d.pages, "strana", "strany", "strán")}` : "",
+               d.scanned ? "sken bez textu, číta ho len Gemini" : `${d.chars.toLocaleString("sk")} znakov`]
+              .filter(Boolean).join(", ");
+          return `<li class="${f.ok ? "" : "bad"}"><span aria-hidden="true">${f.ok ? "✓" : "✗"}</span><b>${esc(f.name)}</b>` +
+            `<span class="sp">${esc(detail)}</span>` +
+            `<button type="button" class="rm" data-i="${i}" aria-label="Odstrániť ${esc(f.name)}" title="Odstrániť">✕</button></li>`;
+        });
+    if (!readonly && files.length > 1) rows.push(`<li><button type="button" class="clear-all">Vymazať všetky</button></li>`);
+    ul.hidden = !rows.length;
+    ul.innerHTML = rows.join("");
+  }
+
+  function pdfMaterial(d) {
+    return { id: d.material_id || d.id, pages: d.pages, images: d.images,
+             image_pages: d.image_pages, scanned: d.scanned, size: d.size };
+  }
+
+  async function extractOne(file) {
     const fd = new FormData();
     fd.append("file", file);
-    try {
-      const res = await fetch("/api/extract", { method: "POST", body: fd });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.detail || "Súbor sa nepodarilo prečítať.");
-      $("#text").value = data.text;
-      App.sourceName = data.filename;
-      App.material = data.material_id ? {
-        id: data.material_id, pages: data.pages, images: data.images,
-        image_pages: data.image_pages, scanned: data.scanned,
-      } : null;
-      const unit = /\.pptx$/i.test(data.filename) ? ["snímka", "snímky", "snímok"] : ["strana", "strany", "strán"];
-      setInfo(`${data.filename}: ${data.pages ? `${data.pages} ${plural(data.pages, ...unit)}, ` : ""}` +
-        (data.scanned ? "naskenované strany bez textu" : `${data.chars.toLocaleString("sk")} znakov`) +
-        (data.truncated ? " (príliš dlhé, použije sa začiatok)" : ""), "ok");
+    const res = await fetch("/api/extract", { method: "POST", body: fd });
+    let data = null;
+    try { data = await res.json(); } catch { /* prázdna odpoveď */ }
+    if (!res.ok) throw new Error(data?.detail || "Súbor sa nepodarilo prečítať.");
+    return data;
+  }
+
+  // z nahratých súborov poskladá jeden materiál: PDF sa spoja do jedného, ostatné sa pridajú ako text
+  async function rebuild() {
+    const seq = ++rebuildSeq;
+    renderFiles();
+    const good = files.filter((f) => f.ok);
+    App.material = null;
+    mixed = false;
+    if (!good.length) {
+      $("#text").value = "";
+      App.sourceName = null;
       showPdfBox();
-    } catch (err) {
-      setInfo(err.message, "err");
+      return files.length ? setInfo("Žiadny zo súborov sa nepodarilo načítať.", "err") : setInfo("");
     }
+
+    const pdfs = good.filter((f) => f.d.material_id);
+    const others = good.filter((f) => !f.d.material_id);
+    const parts = [];
+    let material = null;
+
+    if (good.length === 1) {
+      const d = good[0].d;
+      parts.push(d.text);
+      material = d.material_id ? pdfMaterial(d) : null;
+    } else {
+      if (pdfs.length >= 2) {
+        setInfo("Spájam dokumenty…");
+        try {
+          const m = await api("/api/materials/merge", {
+            body: { items: pdfs.map((f) => ({ id: f.d.material_id, filename: f.name })) },
+          });
+          if (seq !== rebuildSeq) return;
+          parts.push(m.text);
+          material = pdfMaterial(m);
+        } catch (err) {
+          if (seq !== rebuildSeq) return;
+          return setInfo(err.message, "err");
+        }
+      } else if (pdfs.length === 1) {
+        parts.push(`===== Dokument: ${pdfs[0].name} =====\n${pdfs[0].d.text}`);
+        material = pdfMaterial(pdfs[0].d);
+      }
+      for (const f of others) parts.push(`===== Dokument: ${f.name} =====\n${f.d.text}`);
+    }
+    if (seq !== rebuildSeq) return;
+
+    mixed = !!(material && others.length && good.length > 1);
+    $("#use-pdf").checked = !mixed;
+    App.material = material;
+    $("#text").value = parts.join("\n\n");
+    App.sourceName = good.length === 1 ? good[0].name : `${good[0].name} +${good.length - 1}`;
+    const n = good.length, bad = files.length - n;
+    const pages = material?.pages;
+    setInfo(
+      n === 1
+        ? `${good[0].name}: ${good[0].d.pages ? `${good[0].d.pages} ${plural(good[0].d.pages, "strana", "strany", "strán")}, ` : ""}` +
+          (good[0].d.scanned ? "naskenované strany bez textu" : `${good[0].d.chars.toLocaleString("sk")} znakov`) +
+          (good[0].d.truncated ? " (príliš dlhé, použije sa začiatok)" : "")
+        : `${n} ${plural(n, "súbor", "súbory", "súborov")} spolu` + (pages ? `, ${pages} strán PDF` : "") +
+          `, ${$("#text").value.length.toLocaleString("sk")} znakov` + (bad ? `, ${bad} sa nepodarilo načítať` : ""),
+      bad ? "err" : "ok");
+    showPdfBox();
+  }
+
+  async function addFiles(fileList) {
+    const list = [...fileList];
+    if (!list.length) return;
+    for (const [i, f] of list.entries()) {
+      setInfo(`Načítavam ${i + 1} z ${list.length}: ${f.name}…`);
+      try {
+        const d = await extractOne(f);
+        const dup = files.some((x) => x.ok && (d.material_id
+          ? x.d.material_id === d.material_id : x.name === f.name && x.d.chars === d.chars));
+        if (!dup) files.push({ name: f.name, ok: true, d });
+      } catch (err) {
+        files.push({ name: f.name, ok: false, error: err.message });
+      }
+      renderFiles();
+    }
+    await rebuild();
   }
 
   // ---------- vytvorenie
@@ -225,12 +324,17 @@ const Builder = (() => {
     $("#text").value = text || "";
     App.sourceName = sourceName || null;
     App.material = null;
+    files = [];
+    rebuildSeq++;
+    mixed = false;
+    renderFiles();
     showPdfBox();
     describeText();
     if (materialId) {
       try {
         const m = await api(`/api/materials/${materialId}`);
-        App.material = { id: m.id, pages: m.pages, images: m.images, image_pages: m.image_pages, scanned: m.scanned };
+        App.material = pdfMaterial(m);
+        if (m.parts) renderFiles(m.parts.map((p) => ({ name: p.filename, detail: `strany ${p.start}–${p.end}` })));
         showPdfBox();
       } catch { /* PDF už nie je k dispozícii → len text */ }
     }
@@ -244,16 +348,22 @@ const Builder = (() => {
 
     const drop = $("#drop");
     $("#file").addEventListener("change", (e) => {
-      upload(e.target.files[0]);
+      addFiles(e.target.files);
       e.target.value = ""; // aby šlo ten istý súbor nahrať znova (po úprave)
     });
     ["dragover", "dragenter"].forEach((ev) =>
       drop.addEventListener(ev, (e) => { e.preventDefault(); drop.classList.add("over"); }));
     ["dragleave", "drop"].forEach((ev) => drop.addEventListener(ev, () => drop.classList.remove("over")));
-    drop.addEventListener("drop", (e) => { e.preventDefault(); if (e.dataTransfer.files[0]) upload(e.dataTransfer.files[0]); });
+    drop.addEventListener("drop", (e) => { e.preventDefault(); if (e.dataTransfer.files.length) addFiles(e.dataTransfer.files); });
     $("#text").addEventListener("input", () => {
-      if (!$("#text").value.trim()) { App.sourceName = null; App.material = null; showPdfBox(); }
+      if (!$("#text").value.trim()) { App.sourceName = null; App.material = null; files = []; rebuildSeq++; renderFiles(); showPdfBox(); }
       describeText();
+    });
+
+    $("#files-list").addEventListener("click", (e) => {
+      const rm = e.target.closest(".rm");
+      if (rm) { files.splice(+rm.dataset.i, 1); rebuild(); }
+      else if (e.target.closest(".clear-all")) { files = []; rebuild(); }
     });
 
     restore();

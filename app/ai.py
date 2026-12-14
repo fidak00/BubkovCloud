@@ -153,6 +153,11 @@ def _user_message(provider: str, text: str, mode: str, options: dict, pdf: bool,
     task = prompts.build_task(mode, options, pdf=pdf, pages=pdf or "[strana " in text)
     schema = f"\n\nJSON schéma odpovede:\n{json.dumps(prompts.SCHEMAS[mode], ensure_ascii=False)}"
     if pdf:  # materiál je priložené PDF – text navyše nepotrebuje
+        docs = re.findall(r"^===== Dokument .+? =====$", text, flags=re.M)
+        if docs:  # spojených viac dokumentov → povedz, ktoré strany patria ku ktorému
+            listing = "\n".join(d.strip("= ") for d in docs)
+            return (f"Materiál je priložený PDF zložené z viacerých dokumentov, strany sú číslované "
+                    f"súvisle:\n{listing}\n\n{task}{schema}")
         return f"Materiál je priložený PDF dokument.\n\n{task}{schema}"
     material = prompts.fit_text(text, limit or limit_for(provider), options.get("focus", ""))
     if provider == "ollama":  # schému dostane lokálny model zvlášť (vynútený formát)
