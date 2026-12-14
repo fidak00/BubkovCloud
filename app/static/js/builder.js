@@ -22,7 +22,7 @@ const Builder = (() => {
     };
   }
   function runSettings() {
-    return { run: radio("q-run"), timer: +$("#q-timer").value };
+    return { run: radio("q-run"), timer: +$("#q-timer").value, penalty: $("#q-penalty").checked };
   }
   function options(mode = App.mode) {
     if (mode === "quiz") return quizOptions();
@@ -38,6 +38,7 @@ const Builder = (() => {
     if (o.choices) setRadio("q-choices", o.choices);
     if (o.run) setRadio("q-run", o.run);
     if (o.timer !== undefined) $("#q-timer").value = String(o.timer);
+    if (o.penalty !== undefined) $("#q-penalty").checked = !!o.penalty;
     sync();
   }
 
@@ -49,6 +50,9 @@ const Builder = (() => {
     $("#q-run-hint").textContent = exam
       ? "Odpovede sa vyhodnotia až po odovzdaní, ako na skutočnej skúške."
       : "Po každej otázke hneď uvidíš, či máš pravdu, aj s vysvetlením.";
+    $("#q-penalty-hint").textContent = $("#q-penalty").checked
+      ? "Zlá odpoveď má −1 bod, vynechaná alebo nevyplnená otázka 0 bodov. Otvorené otázky sa nezrážajú."
+      : "Každú otázku môžeš vynechať tlačidlom „Neodpovedať“, to dáva 0 bodov. Nevyplnená otázka je tiež 0.";
     // aspoň jeden typ otázky
     const checked = $$("#q-types input:checked");
     if (!checked.length) $("#q-types input[value=single]").checked = true;

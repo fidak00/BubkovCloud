@@ -23,20 +23,24 @@ const Quiz = (() => {
     return m ? parseFloat(m[0]) : null;
   }
 
-  function grade(q, a) {
+  // penalty = zlá odpoveď stojí 1 bod; vynechaná („Neodpovedať“) a nevyplnená otázka je 0 b.
+  function gradeAnswer(q, a, penalty = false) {
     const v = a.value;
     const empty = v === undefined || v === null || v === "" || (Array.isArray(v) && !v.length);
+    const WRONG = { points: penalty ? -1 : 0, status: "wrong" };
+    if (empty && a.skipped) return { points: 0, status: "skipped" };
     if (q.type === "open") {
       if (a.self === undefined || a.self === null) return { points: 0, status: empty ? "empty" : "pending" };
       return { points: a.self, status: a.self === 1 ? "right" : a.self > 0 ? "part" : "wrong" };
     }
     if (empty) return { points: 0, status: "empty" };
     if (q.type === "single" || q.type === "truefalse")
-      return v === q.correct[0] ? { points: 1, status: "right" } : { points: 0, status: "wrong" };
+      return v === q.correct[0] ? { points: 1, status: "right" } : WRONG;
     if (q.type === "multi") {
       const hits = v.filter((i) => q.correct.includes(i)).length;
       const wrong = v.length - hits;
-      const pts = Math.max(0, (hits - wrong) / q.correct.length);
+      const raw = (hits - wrong) / q.correct.length;
+      const pts = penalty ? Math.max(-1, raw) : Math.max(0, raw);
       return { points: Math.round(pts * 100) / 100, status: pts === 1 ? "right" : pts > 0 ? "part" : "wrong" };
     }
     if (q.type === "fill") {
@@ -45,16 +49,16 @@ const Quiz = (() => {
         const n = norm(acc);
         return n === ans || (n.length >= 5 && lev(n, ans) <= 1);
       });
-      return ok ? { points: 1, status: "right" } : { points: 0, status: "wrong" };
+      return ok ? { points: 1, status: "right" } : WRONG;
     }
     if (q.type === "numeric") {
       const x = parseNumber(v);
-      if (x === null) return { points: 0, status: "wrong" };
+      if (x === null) return WRONG;
       const target = q.answer_value;
       const tol = Math.max(Math.abs(target) * (q.tolerance || 0.02), 1e-9);
-      return Math.abs(x - target) <= tol ? { points: 1, status: "right" } : { points: 0, status: "wrong" };
+      return Math.abs(x - target) <= tol ? { points: 1, status: "right" } : WRONG;
     }
-    return { points: 0, status: "wrong" };
+    return WRONG;
   }
 
   // ---------- príprava: zamiešanie možností (AI má sklon dávať správnu na začiatok)
@@ -150,7 +154,7 @@ const Quiz = (() => {
 
   function yourText(q, a) {
     const v = a.value;
-    if (v === undefined || v === null || v === "" || (Array.isArray(v) && !v.length)) return "bez odpovede";
+    if (v === undefined || v === null || v === "" || (Array.isArray(v) && !v.length)) return a.skipped ? "preskočené (0 b.)" : "bez odpovede";
     if (q.type === "single" || q.type === "truefalse") return `${LETTERS[v]}) ${esc(q.options[v])}`;
     if (q.type === "multi") return v.map((i) => `${LETTERS[i]}) ${esc(q.options[i])}`).join(", ");
     if (q.type === "numeric") return `${esc(v)} ${unitHTML(q.unit)}`;
@@ -162,6 +166,9 @@ const Quiz = (() => {
     const qs = prepare(questions);
     const n = qs.length;
     const exam = cfg.run === "exam";
+    const penalty = !!cfg.penalty;
+    const grade = (q, a) => gradeAnswer(q, a, penalty);
+    const isEmpty = (a) => a.value === null || a.value === undefined || a.value === "" || (Array.isArray(a.value) && !a.value.length);
     const answers = qs.map(() => ({ value: null, locked: false }));
     let idx = 0;
     const t0 = Date.now();
@@ -177,7 +184,8 @@ const Quiz = (() => {
       let c = "bubble";
       if (i === idx) c += " current";
       if (!exam && a.locked) c += " " + grade(qs[i], a).status.replace("pending", "part");
-      else if (a.value !== null && a.value !== "" && !(Array.isArray(a.value) && !a.value.length)) c += " answered";
+      else if (!isEmpty(a)) c += " answered";
+      else if (a.skipped) c += " skipped";
       return c;
     }
 
@@ -217,7 +225,7 @@ const Quiz = (() => {
         return "";
       }
       const g = grade(q, a);
-      const title = { right: "Správne", wrong: "Nesprávne", part: `Čiastočne správne (${String(g.points).replace(".", ",")} b.)` }[g.status] || "";
+      const title = { right: "Správne", wrong: penalty && g.points < 0 ? `Nesprávne (${String(g.points).replace(".", ",").replace("-", "−")} b.)` : "Nesprávne", part: `Čiastočne správne (${String(g.points).replace(".", ",")} b.)`, skipped: "Preskočené, 0 bodov" }[g.status] || "";
       let body = "";
       if (g.status !== "right" && q.type !== "open") body = `<p>Správna odpoveď: <b>${correctText(q)}</b></p>`;
       if (q.type === "open") body = aiGradeHTML(a.ai) + `<p><b>Vzorová odpoveď:</b> ${esc(q.model_answer)}</p>`
@@ -248,7 +256,23 @@ const Quiz = (() => {
     }
 
     function unansweredCount() {
-      return answers.filter((a) => a.value === null || a.value === "" || (Array.isArray(a.value) && !a.value.length)).length;
+      return answers.filter((a) => isEmpty(a) && !a.skipped).length;
+    }
+
+    // „Neodpovedať“: v učení hneď ukáže správnu odpoveď (0 b.), na skúške ide na ďalšiu otázku
+    const canSkip = (a) => exam || !a.locked;
+    function skip() {
+      const a = answers[idx];
+      if (!canSkip(a) || a.grading) return;
+      const input = $("#ans", root);
+      if (input) input.value = "";
+      a.value = null;
+      a.skipped = true;
+      a.shown = false;
+      submitArmed = false;
+      if (!exam) { a.locked = true; draw(); }
+      else if (idx < n - 1) go(idx + 1);
+      else draw();
     }
 
     function draw(focusInput = false) {
@@ -265,11 +289,12 @@ const Quiz = (() => {
         <article class="sheet q-card">
           <div class="q-head">
             <span class="q-num">Otázka ${idx + 1} z ${n}</span>
-            <span class="q-type">${TYPE_LABEL[q.type]}${q.type === "multi" ? ", vyber všetky správne" : ""}</span>
+            <span class="q-type">${TYPE_LABEL[q.type]}${q.type === "multi" ? ", vyber všetky správne" : ""}</span>${penalty && q.type !== "open" ? `<span class="q-pen">zlá odpoveď −1 b.</span>` : ""}
           </div>
           <h2 class="q-text">${esc(q.question)}</h2>
           ${figureHTML(q, cfg.materialId)}
           ${["single", "multi", "truefalse"].includes(q.type) ? optionsHTML(q, a) : inputHTML(q, a)}
+          ${exam && a.skipped && isEmpty(a) ? `<p class="muted small">Preskočené, 0 bodov. Ak si to rozmyslíš, vyber odpoveď.</p>` : ""}
           <div id="fb">${feedbackHTML(q, a)}</div>
         </article>
         <div class="q-nav">
@@ -277,6 +302,7 @@ const Quiz = (() => {
           <span class="keys">${["single", "multi", "truefalse"].includes(q.type) ? "<kbd>A</kbd>–<kbd>" + LETTERS[q.options.length - 1] + "</kbd> výber, " : ""}<kbd>Enter</kbd> pokračovať</span>
           <span>
             ${exam && idx < n - 1 ? `<button class="ghost" id="submit-early">${submitArmed ? "Naozaj odovzdať" : "Odovzdať"}</button>` : ""}
+            ${canSkip(a) ? `<button class="ghost" id="skip">Neodpovedať</button>` : ""}
             ${act && act[0] === "grade-ai" ? `<button class="ghost" id="self-reveal">Porovnať sám</button>` : ""}
             ${act ? `<button class="primary" id="act" data-act="${act[0]}">${act[1]}</button>` : ""}
           </span>
@@ -293,6 +319,7 @@ const Quiz = (() => {
       const q = qs[idx], a = answers[idx];
       if (a.locked && !exam) return;
       if (i >= q.options.length) return;
+      a.skipped = false;
       if (q.type === "multi") {
         const v = new Set(a.value || []);
         v.has(i) ? v.delete(i) : v.add(i);
@@ -360,6 +387,8 @@ const Quiz = (() => {
       $("#prev", root).onclick = () => go(idx - 1);
       const actBtn = $("#act", root);
       if (actBtn) actBtn.onclick = () => act(actBtn.dataset.act);
+      const skipBtn = $("#skip", root);
+      if (skipBtn) skipBtn.onclick = skip;
       const early = $("#submit-early", root);
       if (early) early.onclick = () => {
         if (!submitArmed) { submitArmed = true; draw(); return; }
@@ -383,6 +412,7 @@ const Quiz = (() => {
       const input = $("#ans", root);
       if (input) input.addEventListener("input", () => {
         answers[idx].value = input.value.trim();
+        if (answers[idx].value) answers[idx].skipped = false;
         if (exam) $$("[data-go]", root)[idx].className = bubbleClass(idx);
       });
     }
@@ -427,7 +457,7 @@ const Quiz = (() => {
       if (recorded || cfg.retake || !cfg.id) return;
       if (results.pending > 0 && !force) return; // počká na ohodnotenie otvorených otázok
       recorded = true;
-      Library.attempt(cfg.id, results.points, n, Math.round((Date.now() - t0) / 1000)).then((sum) => {
+      Library.attempt(cfg.id, Math.max(0, results.points), n, Math.round((Date.now() - t0) / 1000)).then((sum) => {
         const el = $("#attempts", root);
         if (!sum || !el || retired || sum.history.length < 2) return;
         const h = sum.history;
@@ -447,7 +477,7 @@ const Quiz = (() => {
         return g;
       });
       points = Math.round(points * 100) / 100;
-      return { per, points, pending, pct: percentOf(points, n) };
+      return { per, points, pending, pct: percentOf(Math.max(0, points), n) };
     }
 
     function finish(timeUp = false) {
@@ -481,7 +511,9 @@ const Quiz = (() => {
       const need = pointsToPass(n);
       const secs = Math.round((Date.now() - t0) / 1000);
       const wrong = qs.filter((_, i) => r.per[i].points < 1);
-      const pts = String(r.points).replace(".", ",");
+      const pts = String(r.points).replace(".", ",").replace("-", "−");
+      const count = (st) => r.per.filter((g) => g.status === st).length;
+      const nRight = count("right"), nPart = count("part"), nWrong = count("wrong"), nSkipped = count("skipped"), nEmpty = count("empty");
       root.innerHTML = `
         ${timeUp ? `<p class="notice">Čas vypršal, test sa odovzdal automaticky.</p>` : ""}
         <section class="sheet results-head ${passed ? "passed" : "failed"}">
@@ -494,6 +526,7 @@ const Quiz = (() => {
               ? `Na prechod treba ${need} ${plural(need, "bod", "body", "bodov")} (${PASS_PCT} %).`
               : `Na prechod treba ${need} ${plural(need, "bod", "body", "bodov")} (${PASS_PCT} %), chýba ti ${String(Math.max(0, Math.round((need - r.points) * 100) / 100)).replace(".", ",")}.`}
               Čas ${fmtTime(secs)}.</p>
+            <p class="muted small">Správne ${nRight}${nPart ? `, čiastočne ${nPart}` : ""}, zlé ${nWrong}${penalty && nWrong ? ` (−${nWrong} ${plural(nWrong, "bod", "body", "bodov")})` : ""}, neodpovedané ${nSkipped + nEmpty}.${penalty && r.points < 0 ? " Záporný súčet sa pri známke berie ako 0 %." : ""}</p>
             ${batchState === "running" ? `<p class="notice" role="status">AI hodnotí otvorené otázky, známka sa o chvíľu prepočíta…</p>`
               : r.pending ? `<p class="warn">${batchState && batchState !== "done" ? `AI hodnotenie sa nepodarilo (${esc(batchState)}). ` : ""}Ohodnoť ešte ${r.pending} ${plural(r.pending, "otvorenú otázku", "otvorené otázky", "otvorených otázok")} nižšie, známka sa prepočíta.</p>` : ""}
           </div>
@@ -535,7 +568,7 @@ const Quiz = (() => {
     }
 
     function reviewItem(q, a, g, i) {
-      const pts = `${String(g.points).replace(".", ",")} b.`;
+      const pts = `${String(g.points).replace(".", ",").replace("-", "−")} b.`;
       let body = "";
       if (["single", "multi", "truefalse"].includes(q.type)) {
         const sel = q.type === "multi" ? (a.value || []) : [a.value];
@@ -559,7 +592,7 @@ const Quiz = (() => {
     }
 
     // rozpracovaný test: pred odchodom sa opýtaj (odpovede by sa stratili)
-    App.leaveGuard = () => !finished && answers.some((a) => a.value !== null && a.value !== "");
+    App.leaveGuard = () => !finished && answers.some((a) => a.skipped || (a.value !== null && a.value !== ""));
     App.cleanup = () => {
       retired = true;
       App.leaveGuard = null;
@@ -570,5 +603,5 @@ const Quiz = (() => {
     draw();
   }
 
-  return { start, grade, norm, parseNumber };
+  return { start, grade: gradeAnswer, norm, parseNumber };
 })();
